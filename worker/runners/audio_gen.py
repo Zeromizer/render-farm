@@ -15,6 +15,16 @@ params (jsonb):
     seed                 int (default 0)
     cfg_scale            optional; applied only when the exported graph has the input
                          (ComfyUI v0.36.0, the tag this box runs, does not), ignored otherwise
+    engine               "suno" = Suno v6 via APIMart first (audiogen/suno.py), YuE2 only if Suno
+                         gives nothing usable (no APIMART_KEY, refused, failed, every take too
+                         short). Anything else, or absent = YuE2 only, as before.
+    takes                Suno takes wanted (default 1; the platform asks for 4 = two requests)
+    fallback_takes       YuE2 takes to make when falling back (default 1, at most 3)
+    title                optional title for Suno
+
+Result (params.audio_gen_result): duration_s / generated_s of take 1, model ("suno_v6" or the
+YuE2 model), engine ("suno" | "yue2"), fallback_reason, and takes[]: take 1 is outputs/<jid>.wav,
+takes 2.. are uploaded beside it as outputs/<jid>-take<n>.wav (path set), each cut to length.
 
 Output: 48 kHz stereo 16-bit WAV, trimmed to duration_s with a fade-out (see fade_seconds:
 the model never ends on its own, so the fade is the ending), uploaded as
@@ -30,6 +40,7 @@ exactly as for H3, and ComfyUI is told to drop the model afterwards. The ComfyUI
 serial: a bed waits behind an H3 clip that is already sampling, and vice versa.
 """
 import json
+import math
 import os
 import subprocess
 import time
@@ -39,7 +50,7 @@ import httpx
 
 import db
 import proc
-from audiogen import graphs, progress
+from audiogen import graphs, progress, suno
 from videogen import comfy_client, estimate, tts_guard
 from videogen.segments import _tool   # the ffmpeg resolver that survives the Startup-shortcut PATH
 
@@ -124,30 +135,12 @@ def _log_entries():
         return []
 
 
-def run(job, repo, work_dir, heartbeat, log, cancel_check, timeout_seconds):
-    jid = job["id"]
-    params = job.get("params") or {}
-    p = params.get("audio_gen") or {}
-    deadline = time.monotonic() + timeout_seconds
-
-    model = p.get("model") or "yue2_inst"
-    style = (p.get("prompt") or "").strip()
-    tags = (p.get("tags") or "").strip()
-    if not style:
-        raise RuntimeError("audio_gen needs params.audio_gen.prompt (the style description)")
-    if not tags:
-        raise RuntimeError("audio_gen needs params.audio_gen.tags (the section tags that stand in for lyrics)")
-    try:
-        duration_s = float(p.get("duration_s") or 30)
-    except (TypeError, ValueError):
-        raise RuntimeError(f"audio_gen duration_s must be a number, got {p.get('duration_s')!r}")
-    if not 4 <= duration_s <= 180:
-        raise RuntimeError(f"audio_gen duration_s must be 4-180, got {duration_s:g}")
-    seed = int(p.get("seed") or 0)
-
-    # Fail on a missing graph before waking ComfyUI and pausing TTS for nothing.
+def _yue_take(jid, model, style, tags, duration_s, seed, work_dir, heartbeat, log, cancel_check,
+              deadline, stem, cfg_scale=None):
+    """One YuE2 take through ComfyUI; returns the raw audio path. Unchanged from the
+    YuE2-only runner, lifted into a function so the Suno fallback can call it."""
     graph, meta = graphs.build(model, style, tags, duration_s, seed, f"audio_gen/{jid}",
-                               cfg_scale=p.get("cfg_scale"))
+                               cfg_scale=cfg_scale)
     log(f"audio_gen {meta}: {duration_s:g} s, seed {seed}, style {style[:80]!r}")
 
     db.set_phase(jid, "starting comfyui", 3)
@@ -186,20 +179,126 @@ def run(job, repo, work_dir, heartbeat, log, cancel_check, timeout_seconds):
             finally:
                 comfy_client.sampling_progress = original
             db.set_phase(jid, "music: fetching", 92)
-            raw = _fetch_audio(outputs, os.path.join(work_dir, "audio_gen-raw"))
+            return _fetch_audio(outputs, os.path.join(work_dir, stem))
         finally:
             # Hand the card back whether we succeeded, failed or were canceled.
             comfy_client.free()
 
-    db.set_phase(jid, "music: trimming", 95)
-    out_local = os.path.join(work_dir, "audio_gen.wav")
-    length, have = finish(raw, out_local, duration_s, log)
+
+def _suno_takes(jid, style, title, duration_s, takes, work_dir, heartbeat, log, cancel_check, deadline):
+    """Suno via APIMart: ceil(takes/2) requests, every usable take cut to length.
+    Returns [(local_wav, length, generated, version)], best first (Suno's own order)."""
+    requests = max(1, math.ceil(takes / 2))
+    db.set_phase(jid, "music: composing (Suno)", 5)
+    wrote = {"at": 0.0}
+
+    def on_progress(frac):
+        heartbeat.progress = int(5 + 80 * frac)
+        if time.monotonic() - wrote["at"] >= 5:
+            db.set_phase(jid, f"music: composing (Suno) {int(frac * 100)}%", heartbeat.progress)
+            wrote["at"] = time.monotonic()
+
+    budget = max(60, min(360, int(deadline - time.monotonic()) - 600))   # leave room for the fallback
+    try:
+        got = suno.generate(style, title, duration_s, requests, work_dir, log, cancel_check=cancel_check,
+                            budget_s=budget, on_progress=on_progress)
+    except suno.Canceled:
+        raise proc.Canceled()
+    out = []
+    for n, t in enumerate(got, 1):
+        local = os.path.join(work_dir, f"audio_gen-take{n}.wav")
+        try:
+            length, have = finish(t["path"], local, duration_s, log)
+        except RuntimeError as exc:   # a take that stopped short is skipped, not fatal
+            log(f"suno take {n} ({t['version']}) skipped: {str(exc)[:160]}")
+            continue
+        out.append((local, length, have, t["version"]))
+        if len(out) >= takes:
+            break
+    if not out:
+        raise suno.SunoError(f"none of the {len(got)} Suno takes reached {duration_s * _MIN_SHARE:.0f} s")
+    return out
+
+
+def run(job, repo, work_dir, heartbeat, log, cancel_check, timeout_seconds):
+    jid = job["id"]
+    params = job.get("params") or {}
+    p = params.get("audio_gen") or {}
+    deadline = time.monotonic() + timeout_seconds
+
+    model = p.get("model") or "yue2_inst"
+    style = (p.get("prompt") or "").strip()
+    tags = (p.get("tags") or "").strip()
+    if not style:
+        raise RuntimeError("audio_gen needs params.audio_gen.prompt (the style description)")
+    if not tags:
+        raise RuntimeError("audio_gen needs params.audio_gen.tags (the section tags that stand in for lyrics)")
+    try:
+        duration_s = float(p.get("duration_s") or 30)
+    except (TypeError, ValueError):
+        raise RuntimeError(f"audio_gen duration_s must be a number, got {p.get('duration_s')!r}")
+    if not 4 <= duration_s <= 180:
+        raise RuntimeError(f"audio_gen duration_s must be 4-180, got {duration_s:g}")
+    seed = int(p.get("seed") or 0)
+    # engine "suno" = Suno first, YuE2 if Suno gives nothing; anything else = YuE2 only (the
+    # Music Lab, and every task queued before the platform asked for Suno).
+    engine = (p.get("engine") or "yue2").lower()
+    takes = max(1, min(8, int(p.get("takes") or 1)))
+    fallback_takes = max(1, min(3, int(p.get("fallback_takes") or 1)))
+
+    # Fail on a missing graph before calling anyone: the fallback must be able to run.
+    graphs.build(model, style, tags, duration_s, seed, f"audio_gen/{jid}", cfg_scale=p.get("cfg_scale"))
+
+    made, engine_used, fallback_reason = [], "yue2", None
+    if engine == "suno":
+        if not suno.api_key():
+            fallback_reason = "no APIMART_KEY on the worker"
+        else:
+            try:
+                made = _suno_takes(jid, style, p.get("title") or style[:60], duration_s, takes, work_dir,
+                                   heartbeat, log, cancel_check, deadline)
+                engine_used = "suno"
+            except proc.Canceled:
+                raise
+            except Exception as exc:   # anything Suno does wrong becomes a YuE2 bed, never a failed job
+                fallback_reason = str(exc)[:300]
+        if fallback_reason:
+            log(f"audio_gen: Suno unavailable ({fallback_reason}); falling back to YuE2")
+
+    if not made:
+        n_yue = fallback_takes if engine == "suno" else 1
+        for i in range(n_yue):
+            if i and time.monotonic() > deadline - 300:
+                log(f"audio_gen: stopping YuE2 at {i} take(s): not enough time left for another")
+                break
+            raw = _yue_take(jid, model, style, tags, duration_s, seed + i, work_dir, heartbeat, log,
+                            cancel_check, deadline, f"audio_gen-raw{i + 1}", cfg_scale=p.get("cfg_scale"))
+            db.set_phase(jid, "music: trimming", 95)
+            local = os.path.join(work_dir, f"audio_gen-take{i + 1}.wav")
+            length, have = finish(raw, local, duration_s, log)
+            made.append((local, length, have, model))
+        model_used = model
+    else:
+        model_used = "suno_v6"
+
+    # Take 1 is the job's output (outputs/<jid>.wav, uploaded by the worker loop); the rest go up
+    # beside it as outputs/<jid>-take<n>.wav for the platform to file as alternates.
+    takes_meta = [{"take": 1, "path": None, "duration_s": round(made[0][1], 3), "variant": made[0][3]}]
+    for n, (local, length, have, variant) in enumerate(made[1:], 2):
+        remote = f"outputs/{jid}-take{n}.wav"
+        try:
+            db.upload_file(remote, local, "audio/wav")
+            takes_meta.append({"take": n, "path": remote, "duration_s": round(length, 3), "variant": variant})
+        except Exception as exc:
+            log(f"audio_gen: take {n} upload failed (continuing with fewer takes): {str(exc)[:160]}")
+
     # Best effort: the audio is the deliverable, the note about it is not.
     try:
         db.update_job(jid, {"params": {**params, "audio_gen_result": {
-            "duration_s": round(length, 3), "generated_s": round(have, 3), "model": model}}})
+            "duration_s": round(made[0][1], 3), "generated_s": round(made[0][2], 3), "model": model_used,
+            "engine": engine_used, "fallback_reason": fallback_reason, "takes": takes_meta}}})
     except Exception as exc:
         log(f"audio_gen: could not record the measured length (continuing): {str(exc)[:160]}")
 
     heartbeat.progress = 97
-    return out_local, "wav", "audio/wav"
+    return made[0][0], "wav", "audio/wav"
