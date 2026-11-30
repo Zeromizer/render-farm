@@ -1,0 +1,78 @@
+{
+ "run_id": "r5",
+ "refs": [
+  {
+   "name": "bmw",
+   "video": "spikes/music_from_ref/in/bmw.mp4",
+   "bpm_hint": 136.0,
+   "control": null,
+   "caption": "Atmospheric trap beat, cloud rap, nocturnal alt R&B. Slow hypnotic half-time bounce. Deep syncopated kick, crisp snare and rimshot backbeat, rolling trap hi-hats, warm sustained gliding 808 sub bass. Lush reverb-drenched minor synth pads and a hazy gliding high synth lead. Nocturnal, sleek, moody, luxury-cool. Steady cruising pocket that swells with fuller layers midway",
+   "style": "atmospheric trap, cloud rap beat, half-time, 808 bass, rolling hi-hats, reverb synth pads, hazy synth lead, moody, nocturnal"
+  },
+  {
+   "name": "deepavali",
+   "video": "spikes/music_from_ref/in/deepavali.mp4",
+   "bpm_hint": 92.3,
+   "control": null,
+   "caption": "Cinematic world fusion, Indian ambient downtempo, prestige brand score. Unhurried flowing pulse. Sparse organic hand percussion: warm tabla, muted frame drum, subtle shakers, no drum kit. Drone-like low synth bass under lush airy pads. A breathy bansuri flute melody, then a bright plucked sitar-like string lead with an ascending phrase and a resolving cadence. Warm, serene, heritage-rich, quietly uplifting",
+   "style": "Indian world fusion, cinematic downtempo, tabla, frame drum, bansuri flute, sitar, airy pads, warm, serene, uplifting"
+  }
+ ],
+ "seeds": [
+  11
+ ],
+ "copy_seed": 11,
+ "cover_strength": 0.3,
+ "dit": "acestep-v15-turbo",
+ "lm": "acestep-5Hz-lm-1.7B",
+ "lm_backend": "pt",
+ "measure_arms": [
+  "__none__"
+ ],
+ "align": true,
+ "describer": "gemini-4-argon-high via agy on the laptop, reference music stem, 2026-11-28; artist names dropped",
+ "master": true,
+ "extra_takes": [
+  {
+   "ref": "bmw",
+   "tid": "I50_1",
+   "path": "spikes/music_from_ref/in/suno_inspo/bmw__I50_1.wav"
+  },
+  {
+   "ref": "bmw",
+   "tid": "I50_2",
+   "path": "spikes/music_from_ref/in/suno_inspo/bmw__I50_2.wav"
+  },
+  {
+   "ref": "bmw",
+   "tid": "I85_1",
+   "path": "spikes/music_from_ref/in/suno_inspo/bmw__I85_1.wav"
+  },
+  {
+   "ref": "bmw",
+   "tid": "I85_2",
+   "path": "spikes/music_from_ref/in/suno_inspo/bmw__I85_2.wav"
+  },
+  {
+   "ref": "deepavali",
+   "tid": "I50_1",
+   "path": "spikes/music_from_ref/in/suno_inspo/deepavali__I50_1.wav"
+  },
+  {
+   "ref": "deepavali",
+   "tid": "I50_2",
+   "path": "spikes/music_from_ref/in/suno_inspo/deepavali__I50_2.wav"
+  },
+  {
+   "ref": "deepavali",
+   "tid": "I85_1",
+   "path": "spikes/music_from_ref/in/suno_inspo/deepavali__I85_1.wav"
+  },
+  {
+   "ref": "deepavali",
+   "tid": "I85_2",
+   "path": "spikes/music_from_ref/in/suno_inspo/deepavali__I85_2.wav"
+  }
+ ],
+ "note": "Suno v6 inspo (reference music stem as audio_urls, audio_weight 0.5/0.85); taycan/b5/sealion refused by Suno's content review"
+}
