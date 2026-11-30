@@ -411,6 +411,8 @@ def measure(job, out):
         if ref.get("control"):
             c = ref["control"] if os.path.isabs(ref["control"]) else os.path.join(os.getcwd(), ref["control"])
             takes.append((name, "C_job", c))
+    for x in job.get("extra_takes", []):   # outside takes shipped as job assets (e.g. Suno via APIMart)
+        takes.append((x["ref"], x["tid"], x["path"] if os.path.isabs(x["path"]) else os.path.join(os.getcwd(), x["path"])))
     refinfo = {}
     for ref in job["refs"]:
         name = ref["name"]
