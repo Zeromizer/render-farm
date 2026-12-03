@@ -266,7 +266,10 @@ def outline_lock(frames, trk, args):
     out_H = [None] * n
     for t in range(n):
         if W.get(t) is None:
-            out_H[t] = Hs[t]                       # keep the tool's own pose where the outline could not be followed
+            # the outline could not be followed: keep the tool's own pose, or (drop_fallback) leave the clip's plate
+            out_H[t] = None if args.get("drop_fallback") else Hs[t]
+            if out_H[t] is None:
+                conf[t] = 0.0
             continue
         Wt = W[t].astype(np.float64)               # maps template (anchor window) coords -> frame-t window coords
         dev = np.abs(core._project(Wt, core._project(S, qa)) - core._project(S, qa)).max() / up
