@@ -285,6 +285,65 @@ def outline_lock(frames, trk, args):
     return trk, info
 
 
+# ------------------------------------------------------------------------------------------------------ path repair
+def repair_path(trk, args):
+    """Catch frames whose plate corners leave the car's smooth path (a failed fit: wrong size or a jump) and rebuild
+    them from the good frames around them. Not a smoother: a frame stays as found unless a corner sits further from
+    the robust local path than a car can bounce (max(min_px, rel x plate width, k x the local scatter))."""
+    win = int(args.get("win", 7))            # frames each side for the local path
+    min_px = float(args.get("min_px", 1.5))
+    rel = float(args.get("rel", 0.03))
+    k = float(args.get("k", 4.0))
+    H = list(trk["H"])
+    n = len(H)
+    quad = trk["quad"]
+    idx = [t for t in range(n) if H[t] is not None]
+    if len(idx) < 6:
+        return trk, {"repaired": []}
+    P = np.full((n, 8), np.nan)
+    for t in idx:
+        P[t] = core._project(H[t], quad).reshape(-1)
+    width = np.nanmedian(np.linalg.norm(P[:, 2:4] - P[:, 0:2], axis=1))
+    bad = np.zeros(n, bool)
+    for _ in range(3):                        # a run of bad frames is peeled from its edges inwards
+        new_bad = bad.copy()
+        for t in idx:
+            nb = [s for s in range(max(0, t - win), min(n, t + win + 1))
+                  if s != t and not bad[s] and np.isfinite(P[s, 0])]
+            if len(nb) < 4:
+                continue
+            x = np.array(nb, np.float64) - t
+            A = np.stack([np.ones_like(x), x, x * x], 1) if len(nb) >= 6 else np.stack([np.ones_like(x), x], 1)
+            coef, *_ = np.linalg.lstsq(A, P[nb], rcond=None)
+            res_nb = np.abs(A @ coef - P[nb])
+            scat = 1.4826 * np.median(res_nb, axis=0)
+            pred = coef[0]
+            thr = np.maximum(max(min_px, rel * width), k * scat)
+            new_bad[t] = bool(np.any(np.abs(P[t] - pred) > thr))
+        if np.array_equal(new_bad, bad):
+            break
+        bad = new_bad
+    repaired = []
+    for t in np.where(bad)[0]:
+        nb = [s for s in range(max(0, t - 2 * win), min(n, t + 2 * win + 1))
+              if not bad[s] and np.isfinite(P[s, 0])]
+        if len(nb) < 3:
+            H[t] = None                           # no good frames near it: leave the clip's own plate here
+            repaired.append((int(t), "dropped"))
+            continue
+        x = np.array(nb, np.float64) - t
+        deg = 2 if len(nb) >= 6 else 1
+        A = np.stack([x ** d for d in range(deg + 1)], 1)
+        coef, *_ = np.linalg.lstsq(A, P[nb], rcond=None)
+        q = coef[0].reshape(4, 2).astype(np.float32)
+        H[t] = core._norm(cv2.getPerspectiveTransform(np.asarray(quad, np.float32), q).astype(np.float64))
+        repaired.append((int(t), round(float(np.abs(P[t] - coef[0]).max()), 1)))
+    trk = dict(trk)
+    trk["H"] = H
+    log(f"   path repair: {len(repaired)} frames rebuilt: {repaired}")
+    return trk, {"repaired": repaired}
+
+
 # ------------------------------------------------------------------------------------------------------ main
 def run_case(case, root, out_dir):
     name = case["name"]
@@ -319,6 +378,9 @@ def run_case(case, root, out_dir):
         lock_info = None
         if p.get("lock") == "outline":
             trk, lock_info = outline_lock(frames[a:b], trk, p.get("lock_args", {}))
+        if p.get("repair"):
+            trk, rep = repair_path(trk, p.get("repair_args", {}))
+            lock_info = dict(lock_info or {}, **rep)
         t1 = time.time()
         log(f"-- apply {p['name']}")
         stats = {}
