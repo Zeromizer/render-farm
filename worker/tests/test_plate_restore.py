@@ -146,14 +146,17 @@ class Synthetic(unittest.TestCase):
         self.assertLessEqual(s, PARK)                          # every parked frame is fixed
         self.assertFalse(el["checks"]["changed_while_still"])
         self.assertGreater(el["art_match"]["fixed"], el["art_match"]["clip"])
-        # Placement: every fixed frame (moving ones included) has the artwork on the TRUE plate within 2 px (align_px).
-        # A print even a few px off the plate is what doubled the letters on Kah Motor (Freed 103-107).
+        # Tracking: on every fixed frame (moving ones included) the artwork has moved exactly as the car did since the
+        # anchor, within 1.5 px. A print sliding off the car's motion is what doubled the letters on Kah Motor
+        # (Freed 103-107). (Where the anchor puts it is the artwork match's job: on the letters, not the plate edge.)
+        def car_x(t):
+            u = min(1.0, t / PARK)
+            return int(round(330 - 230 * (1 - (1 - u) ** 2)))
+        qa = np.array(el["corners"][str(e)] if str(e) in el["corners"] else el["corners"][e])
         for t, q in el["corners"].items():
             t = int(t)
-            u = min(1.0, t / PARK)
-            x = int(round(330 - 230 * (1 - (1 - u) ** 2))) + 90
-            truth = np.array([[x, 140], [x + PW, 140], [x + PW, 140 + PH], [x, 140 + PH]], np.float64)
-            self.assertLess(float(np.abs(np.array(q) - truth).max()), 2.0, f"frame {t}: {q}")
+            expect = qa + np.array([car_x(t) - car_x(e), 0.0])
+            self.assertLess(float(np.abs(np.array(q) - expect).max()), 1.5, f"frame {t}: {q}")
         out = restore.read_clip(self._spec()["out"])
         orig = restore.read_clip(self.clip)
         self.assertEqual(len(out), N)

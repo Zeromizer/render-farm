@@ -721,12 +721,15 @@ def restore(spec):
         except LookupError as e:
             r["error"] = str(e)
             continue
-        Ha, snapped = snap_to_edges(orig[anchor], Ha, art.shape[:2])
+        # Measured, not applied: Seedance can draw the plate's rectangle a few px wider than the artwork while its
+        # letters sit right (Kah Motor HR-V: -4/+3 px). Stretching the artwork to the rectangle moved the new letters
+        # off the old ones and left their stems showing ("IHR-V"); the artwork match lines up the letters themselves.
+        _, snapped = snap_to_edges(orig[anchor], Ha, art.shape[:2])
         quad = np.float32([[0, 0], [art.shape[1], 0], [art.shape[1], art.shape[0]], [0, art.shape[0]]])
         qa = quad_of(Ha, quad)
         wa = width_of(qa)
         r["anchor"] = {"frame": anchor, "plate_px": round(wa, 1), "fit": round(conf, 3), "pose_from": pose_from,
-                       "snapped_to_edges": [None if v is None else round(v, 2) for v in snapped]}
+                       "plate_edges_vs_art": [None if v is None else round(v, 2) for v in snapped]}
         if src_w < 3 * wa:
             warnings.append(f"{name}: the artwork is only {src_w} px wide for a {wa:.0f} px plate; if its letters look "
                             "soft in the proof sheet, a sharper artwork is needed")
