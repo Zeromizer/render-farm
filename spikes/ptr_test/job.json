@@ -1,0 +1,13 @@
+{"cases": [
+ {"name": "ole911",
+  "src": "spikes/ptr_test/in/ole_src.mp4",
+  "plates": [{"name": "ole", "ref": "spikes/ptr_test/in/ole_plate_art.png", "box_frame": 90, "box": [455, 625, 630, 700]}],
+  "compare": [{"label": "shipped (H3 + repair)", "path": "spikes/ptr_test/in/ole_prev_repair2.mp4"},
+              {"label": "planar_patch", "path": "spikes/ptr_test/in/ole_prev_planar.mp4"}]},
+ {"name": "kahmotor",
+  "src": "spikes/ptr_test/in/kah_take.mp4",
+  "plates": [{"name": "freed", "ref": "spikes/ptr_test/in/kah_plate_freed.png", "box_frame": 285, "box": [45, 625, 160, 690]},
+             {"name": "stepwgn", "ref": "spikes/ptr_test/in/kah_plate_stepwgn.png", "box_frame": 285, "box": [295, 615, 420, 688]},
+             {"name": "hrv", "ref": "spikes/ptr_test/in/kah_plate_hrv.png", "box_frame": 285, "box": [600, 630, 760, 700]}],
+  "compare": [{"label": "v12 plate_soften (rejected)", "path": "spikes/ptr_test/in/kah_prev_v12.mp4"}]}
+]}
