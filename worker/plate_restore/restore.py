@@ -493,11 +493,21 @@ def alignment(frames, H, anchor, art_shape, quad, o):
     ref = _edge_offsets(frames[anchor], H[anchor], art_shape)
     sides = [i for i, (_, st) in enumerate(ref) if st >= 2.0]
     info = {"measurable_sides": [("left", "right", "top", "bottom")[i] for i in sides], "max_px": 0.0}
-    if not any(i in sides for i in (0, 1)) or not any(i in sides for i in (2, 3)):
-        info["skipped"] = "the plate's own edges are too faint to measure on the anchor frame"
-        return H, info
     H = list(H)
     n = len(H)
+    if not sides:
+        # Nothing to check the placement against: keep only the parked frames (pose = the anchor's within 1 px),
+        # where a misplacement cannot creep in.
+        qa = quad_of(H[anchor], quad)
+        info["skipped"] = "the plate's own edges are too faint to measure: parked frames only"
+        for step in (-1, 1):
+            t, cut = anchor + step, False
+            while 0 <= t < n:
+                if cut or H[t] is None or np.abs(quad_of(H[t], quad) - qa).max() > 1.0:
+                    cut = True
+                    H[t] = None
+                t += step
+        return H, info
     for step in (-1, 1):
         t = anchor + step
         over = []
