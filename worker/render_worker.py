@@ -65,7 +65,7 @@ from heartbeat import Heartbeat
 from job_stats import JobStats
 import queue_status
 from runners import (asset_check, audio_gen, blender, clip_edit, footage, frame_extract, hyperframes,
-                     lettering_fix, matte, planar_patch, python_script, ramp_shot, reference_extract, remake,
+                     lettering_fix, matte, planar_patch, plate_restore, python_script, ramp_shot, reference_extract, remake,
                      remake_paint, remotion, video_gen, video_split, voiceover)
 from videogen import comfy_client, ram_gate
 
@@ -96,6 +96,9 @@ RUNNERS = {"remotion": remotion.run, "blender": blender.run,
            # Tracked corner-pin of clean artwork (plate, badge) onto a finished
            # clip: fixes the text H3 gets wrong without regenerating. CPU only.
            "planar_patch": planar_patch.run,
+           # The dealer's real plate / badge artwork put back where the car is parked or
+           # settling slowly (Product Text Restore + an outline lock). CPU only; no AI model.
+           "plate_restore": plate_restore.run,
            # Correct plates/badges by letting H3 propagate the REAL lettering from a
            # reference photo through the clip (masked inpaint, ComfyUI-vlo nodes).
            # Reads as the model's own pixels where a corner pin reads as pasted on.
@@ -133,7 +136,7 @@ RUNNERS = {"remotion": remotion.run, "blender": blender.run,
 # Engines that work on a storage object, not a repo — the clone is skipped and
 # repo_url is a "-" placeholder (the column is NOT NULL).
 NO_CLONE = {"reference_extract", "asset_check", "frame_extract", "video_split",
-            "matte", "video_gen", "planar_patch", "audio_gen", "footage", "voiceover", "lettering_fix",
+            "matte", "video_gen", "planar_patch", "plate_restore", "audio_gen", "footage", "voiceover", "lettering_fix",
             "clip_edit", "remake_paint", "remake"}
 
 
