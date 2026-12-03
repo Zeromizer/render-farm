@@ -217,6 +217,8 @@ def outline_lock(frames, trk, args):
     if not valid:
         return trk, {"error": "no pose to start from"}
     anchor = int(args["anchor"]) if "anchor" in args else max(valid, key=lambda t: conf[t])
+    if anchor < 0:
+        anchor = n + anchor
     if Hs[anchor] is None:
         anchor = max(valid, key=lambda t: conf[t])
     Ha = Hs[anchor]
@@ -322,9 +324,20 @@ def run_case(case, root, out_dir):
         stats = {}
         pkw = dict(rkw)
         pkw.update(p.get("render", {}))
+        rref = ref
+        if p.get("bold"):                          # thicken light strokes so ~1 px lines survive the shrink
+            k = int(p["bold"])
+            rref = cv2.dilate(ref, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1)))
+        rmask = None
+        if p.get("inset"):                         # keep the replaced area inside the plate's own edge
+            ih, iw = ref.shape[:2]
+            e = int(round(float(p["inset"]) * min(ih, iw)))
+            rmask = np.zeros((ih, iw), np.float32)
+            rmask[e:ih - e, e:iw - e] = 1.0
+            pkw.setdefault("margin", 0.001)
         try:
-            res, _, _ = core.render(cur[a:b], ref, trk, log=log, progress=lambda d, t: None, keep_alphas=False,
-                                    stats=stats, **pkw)
+            res, _, _ = core.render(cur[a:b], rref, trk, restore_mask=rmask, log=log,
+                                    progress=lambda d, t: None, keep_alphas=False, stats=stats, **pkw)
         except Exception as e:  # noqa: BLE001
             log(f"   APPLY FAILED: {e}")
             report["plates"][p["name"]] = {"error": f"render: {e}"}
