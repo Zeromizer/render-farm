@@ -65,8 +65,10 @@ DEFAULTS = {
     "area": "print only",
     "fade": 8,
     "min_run_warn": 12,
-    "min_art_gain": 0.03,      # the fixed plate must read more like the artwork than the clip's did, by this much
-    "min_art_match": 0.5,      # ... and at least this much (gradient correlation, straightened plate)
+    "min_art_gain": 0.05,      # the fixed plate must read more like the artwork than the clip's did, by this much
+    "min_art_match": 0.65,     # ... and at least this much (gradient correlation, straightened plate). Calibrated on
+                               # 4 plates (2026-12-03): Kah Motor Freed/STEP WGN/HR-V clean at 0.73/0.82/0.92
+                               # (+0.11/+0.09/+0.07); Ole 911 doubled at 0.55 (+0.03). Revisit with more clips.
     "crf": 14,
 }
 ART_W = 1200
