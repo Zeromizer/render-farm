@@ -199,6 +199,90 @@ def zoom_video(clips, trk, n, fps, path, sheet_path, panel=420):
     cv2.imwrite(sheet_path, cv2.cvtColor(np.concatenate([frames[t] for t in picks], axis=0), cv2.COLOR_RGB2BGR))
 
 
+# ------------------------------------------------------------------------------------------------------ outline lock
+def outline_lock(frames, trk, args):
+    """Replace the tool's per-frame pose (fitted on the clip's own, garbled, re-drawn letters) by a pose from the
+    plate's OUTLINE and the bumper around it, with the lettering masked out. Every frame is registered straight to the
+    anchor frame (ECC homography, nothing chained, nothing smoothed), seeded by the previous frame's result.
+    A frame whose window did not move (corner shift < snap px) takes the anchor pose exactly, so a parked car's
+    plate is pixel-still like the clip. frames: float32 0..1 (window of the clip). Returns (trk, info)."""
+    pad = float(args.get("pad", 0.45))          # window = plate quad grown by this share of its width
+    inner = float(args.get("inner", 0.04))      # letters mask = plate quad shrunk by this share (keeps the edges)
+    snap = float(args.get("snap", 0.3))
+    min_cc = float(args.get("min_cc", 0.85))
+    n = len(frames)
+    Hs = list(trk["H"])
+    conf = list(trk["conf"])
+    valid = [t for t in range(n) if Hs[t] is not None]
+    if not valid:
+        return trk, {"error": "no pose to start from"}
+    anchor = int(args["anchor"]) if "anchor" in args else max(valid, key=lambda t: conf[t])
+    if Hs[anchor] is None:
+        anchor = max(valid, key=lambda t: conf[t])
+    Ha = Hs[anchor]
+    qa = core._project(Ha, trk["quad"]).astype(np.float32)
+    w = float(np.linalg.norm(qa[1] - qa[0]))
+    x0, y0 = qa[:, 0].min() - pad * w, qa[:, 1].min() - pad * w
+    x1, y1 = qa[:, 0].max() + pad * w, qa[:, 1].max() + pad * w
+    fh, fw = frames.shape[1:3]
+    x0, y0, x1, y1 = int(max(0, x0)), int(max(0, y0)), int(min(fw, x1)), int(min(fh, y1))
+    up = max(1.0, 240.0 / max(1, x1 - x0))     # work at >= 240 px wide for sub-pixel ECC
+    S = np.array([[up, 0, -x0 * up], [0, up, -y0 * up], [0, 0, 1.0]])
+    size = (int(round((x1 - x0) * up)), int(round((y1 - y0) * up)))
+
+    def win(t):
+        g = cv2.cvtColor(np.ascontiguousarray(frames[t]), cv2.COLOR_RGB2GRAY)
+        g = cv2.warpPerspective(g, S, size, flags=cv2.INTER_CUBIC)
+        return cv2.GaussianBlur(g, (0, 0), 1.0)
+
+    c = qa.mean(axis=0)
+    q_in = (c + (qa - c) * (1.0 - 2 * inner)).astype(np.float32)
+    m = np.full((size[1], size[0]), 255, np.uint8)
+    cv2.fillConvexPoly(m, np.round(core._project(S, q_in)).astype(np.int32), 0)   # hide the lettering
+    T = win(anchor)
+    crit = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 100, 1e-6)
+    W = {anchor: np.eye(3, dtype=np.float32)}
+    ccs, snapped, fallback = {}, 0, []
+    for step in (1, -1):
+        prev = anchor
+        t = anchor + step
+        while 0 <= t < n:
+            init = W[prev].copy()
+            try:
+                cc, Wt = cv2.findTransformECC(T, win(t), init, cv2.MOTION_HOMOGRAPHY, crit, m, 5)
+            except cv2.error:
+                cc, Wt = 0.0, None
+            if Wt is None or cc < min_cc:
+                fallback.append(t)
+                W[t] = None
+            else:
+                W[t] = Wt
+                ccs[t] = round(float(cc), 4)
+                prev = t
+            t += step
+    Sinv = np.linalg.inv(S)
+    out_H = [None] * n
+    for t in range(n):
+        if W.get(t) is None:
+            out_H[t] = Hs[t]                       # keep the tool's own pose where the outline could not be followed
+            continue
+        Wt = W[t].astype(np.float64)               # maps template (anchor window) coords -> frame-t window coords
+        dev = np.abs(core._project(Wt, core._project(S, qa)) - core._project(S, qa)).max() / up
+        if dev < snap:
+            out_H[t] = Ha
+            snapped += 1
+        else:
+            out_H[t] = core._norm(Sinv @ Wt @ S @ Ha)
+        conf[t] = max(conf[t], conf[anchor] if t != anchor else conf[t])
+    trk = dict(trk)
+    trk["H"], trk["conf"] = out_H, conf
+    info = {"anchor": anchor, "window": [x0, y0, x1, y1], "snapped": snapped, "fallback_frames": fallback,
+            "cc_min": min(ccs.values()) if ccs else None}
+    log(f"   outline lock: anchor {anchor}, {snapped} frames snapped still, {len(fallback)} fell back, "
+        f"cc min {info['cc_min']}")
+    return trk, info
+
+
 # ------------------------------------------------------------------------------------------------------ main
 def run_case(case, root, out_dir):
     name = case["name"]
@@ -230,12 +314,17 @@ def run_case(case, root, out_dir):
             log(f"   TRACK FAILED: {e}")
             report["plates"][p["name"]] = {"error": f"track: {e}"}
             continue
+        lock_info = None
+        if p.get("lock") == "outline":
+            trk, lock_info = outline_lock(frames[a:b], trk, p.get("lock_args", {}))
         t1 = time.time()
         log(f"-- apply {p['name']}")
         stats = {}
+        pkw = dict(rkw)
+        pkw.update(p.get("render", {}))
         try:
             res, _, _ = core.render(cur[a:b], ref, trk, log=log, progress=lambda d, t: None, keep_alphas=False,
-                                    stats=stats, **rkw)
+                                    stats=stats, **pkw)
         except Exception as e:  # noqa: BLE001
             log(f"   APPLY FAILED: {e}")
             report["plates"][p["name"]] = {"error": f"render: {e}"}
@@ -247,7 +336,9 @@ def run_case(case, root, out_dir):
         trk["conf"] = [0.0] * a + list(trk["conf"]) + [0.0] * (n - b)
         tracks[p["name"]] = (trk, ref)
         report["plates"][p["name"]] = {"track_s": round(t1 - t0, 1), "apply_s": round(time.time() - t1, 1),
-                                       "restored": stats.get("restored")}
+                                       "restored": stats.get("restored"), "render_args": pkw, "lock": lock_info,
+                                       "corners": {t: np.round(core._project(H, trk["quad"]), 2).tolist()
+                                                   for t, H in enumerate(trk["H"]) if H is not None}}
         log(f"   done in {time.time() - t0:.0f} s")
         print(f"PROGRESS {int(10 + 60 * (i + 1) / len(case['plates']))}", flush=True)
     out_u8 = u8(cur)

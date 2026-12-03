@@ -1,0 +1,143 @@
+{
+ "cases": [
+  {
+   "name": "kahmotor_r3_lock",
+   "src": "spikes/ptr_test/in/kah_take.mp4",
+   "plates": [
+    {
+     "name": "freed",
+     "ref": "spikes/ptr_test/in/kah_plate_freed.png",
+     "frames": [
+      95,
+      289
+     ],
+     "split_shots": false,
+     "box_frame": 285,
+     "box": [
+      45,
+      625,
+      160,
+      690
+     ],
+     "lock": "outline"
+    },
+    {
+     "name": "stepwgn",
+     "ref": "spikes/ptr_test/in/kah_plate_stepwgn.png",
+     "frames": [
+      175,
+      289
+     ],
+     "split_shots": false,
+     "box_frame": 285,
+     "box": [
+      295,
+      615,
+      420,
+      688
+     ],
+     "lock": "outline"
+    },
+    {
+     "name": "hrv",
+     "ref": "spikes/ptr_test/in/kah_plate_hrv.png",
+     "frames": [
+      205,
+      289
+     ],
+     "split_shots": false,
+     "box_frame": 285,
+     "box": [
+      600,
+      630,
+      760,
+      700
+     ],
+     "lock": "outline"
+    }
+   ],
+   "compare": [
+    {
+     "label": "r2 tool as-is (jitter)",
+     "path": "spikes/ptr_test/in/r2/ptr.mp4"
+    },
+    {
+     "label": "v12 plate_soften (rejected)",
+     "path": "spikes/ptr_test/in/kah_prev_v12.mp4"
+    }
+   ]
+  },
+  {
+   "name": "kahmotor_r3_lock_m-04",
+   "src": "spikes/ptr_test/in/kah_take.mp4",
+   "plates": [
+    {
+     "name": "freed",
+     "ref": "spikes/ptr_test/in/kah_plate_freed.png",
+     "frames": [
+      95,
+      289
+     ],
+     "split_shots": false,
+     "box_frame": 285,
+     "box": [
+      45,
+      625,
+      160,
+      690
+     ],
+     "lock": "outline",
+     "render": {
+      "margin": -0.04
+     }
+    },
+    {
+     "name": "stepwgn",
+     "ref": "spikes/ptr_test/in/kah_plate_stepwgn.png",
+     "frames": [
+      175,
+      289
+     ],
+     "split_shots": false,
+     "box_frame": 285,
+     "box": [
+      295,
+      615,
+      420,
+      688
+     ],
+     "lock": "outline",
+     "render": {
+      "margin": -0.04
+     }
+    },
+    {
+     "name": "hrv",
+     "ref": "spikes/ptr_test/in/kah_plate_hrv.png",
+     "frames": [
+      205,
+      289
+     ],
+     "split_shots": false,
+     "box_frame": 285,
+     "box": [
+      600,
+      630,
+      760,
+      700
+     ],
+     "lock": "outline",
+     "render": {
+      "margin": -0.04
+     }
+    }
+   ],
+   "compare": [
+    {
+     "label": "r2 tool as-is (jitter)",
+     "path": "spikes/ptr_test/in/r2/ptr.mp4"
+    }
+   ]
+  }
+ ]
+}
