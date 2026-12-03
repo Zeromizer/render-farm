@@ -179,6 +179,30 @@ class Synthetic(unittest.TestCase):
         self.assertIsNone(out[PARK])
         self.assertIsNotNone(out[N - 1])
 
+    def test_stretched_pose_on_a_moving_car_is_cut(self):
+        # Seen on the PC (ffmpeg 9 decode): on frames 11-17 the pose's left side lagged the car by 39 -> 9 px while
+        # the right side held. On the plain car body the left-edge search landed near its expected spot by chance,
+        # so only the edge's strength showed it was gone.
+        orig = restore.read_clip(self.clip)
+        art, mask, _ = restore.load_art(self.art)
+        Ha, quad, _, _ = restore.anchor_pose(orig, art, mask, N - 1, self.box, restore.DEFAULTS)
+        qa = restore.quad_of(Ha, quad)
+
+        def car_x(t):
+            u = min(1.0, t / PARK)
+            return int(round(330 - 230 * (1 - (1 - u) ** 2)))
+        lag = {11: 39.6, 12: 31.0, 13: 25.8, 14: 20.5, 15: 15.9, 16: 12.1, 17: 9.0}
+        Hs = [None] * N
+        for t in range(11, N):
+            q = qa + np.array([car_x(t) - car_x(N - 1), 0.0])
+            if t in lag:
+                q[[0, 3], 0] -= lag[t]
+            Hs[t] = cv2.getPerspectiveTransform(np.float32(quad), np.float32(q)).astype(np.float64)
+        out, info = restore.alignment(orig, Hs, N - 1, art.shape[:2], quad, restore.DEFAULTS)
+        self.assertTrue(info.get("cut_at"), info)
+        self.assertTrue(all(out[t] is None for t in lag), info)
+        self.assertIsNotNone(out[18])
+
     def test_quality_gate_leaves_the_clip_alone(self):
         spec = self._spec(out=os.path.join(self.tmp, "gate-out.mp4"), options={"min_art_gain": 5.0})
         with self.assertRaises(RuntimeError) as cm:

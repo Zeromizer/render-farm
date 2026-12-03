@@ -57,6 +57,7 @@ DEFAULTS = {
     "align_px": 2.5,           # max shift of the plate's own edges vs the anchor, frame px (or align_rel x width);
     "align_rel": 0.05,         # cut at two frames in a row over it, or one over twice it. A doubled print is a
                                # half-letter off (~6 px on a 70 px plate); one blurred frame can read 2.4 px (Freed)
+    "align_min_strength": 0.4,  # a side's edge weaker than this share of its anchor strength counts as off
     "bold_at_80px": 4.0,       # art stroke growth (px at 1200 px art width) for an 80 px wide plate
     "inset": 0.04,             # restore area inset from the art's edges, share of its shorter side
     "margin": 0.0,             # ptr_core's own margin (0 = its default +3% for a given mask). NOT 0.001: with the
@@ -520,6 +521,14 @@ def alignment(frames, H, anchor, art_shape, quad, o):
             dev = max(abs(cur[i][0] - ref[i][0]) for i in sides) * frame_per_straight
             info["max_px"] = max(info["max_px"], round(dev, 2))
             limit = max(float(o["align_px"]), float(o["align_rel"]) * w)
+            # A side whose edge has faded to a fraction of its anchor strength is not where the pose puts it: on a
+            # plain car body the search then lands near the expected spot by chance (PC synthetic run: a pose
+            # stretched 39 px on the left read 0.3-10 px off, at strength 0.2-1.2 against the anchor's 7.9).
+            faded = [("left", "right", "top", "bottom")[i] for i in sides
+                     if cur[i][1] < float(o["align_min_strength"]) * ref[i][1]]
+            if faded:
+                info.setdefault("faded", []).append({"frame": t, "sides": faded})
+                dev = max(dev, limit * 1.01)
             if dev > limit:
                 over.append(t)
                 if dev > 2 * limit or len(over) >= 2:
