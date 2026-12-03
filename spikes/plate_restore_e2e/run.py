@@ -52,8 +52,7 @@ def zoom(clips, corners, n, rate, path, panel=360):
                         (255, 255, 255), 1, cv2.LINE_AA)
             row.append(z)
         frames.append(np.concatenate(row, axis=1))
-    restore.write_clip(np.stack(frames), rate, clips[0][2] if len(clips[0]) > 2 else path, path, 16) \
-        if False else _write(frames, rate, path)
+    _write(frames, rate, path)
 
 
 def _write(frames, rate, path):
