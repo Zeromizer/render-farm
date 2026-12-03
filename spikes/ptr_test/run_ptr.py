@@ -216,11 +216,15 @@ def run_case(case, root, out_dir):
     for i, p in enumerate(case["plates"]):
         ref = load_ref(os.path.join(root, p["ref"]))
         mask = np.ones(ref.shape[:2], np.float32)   # plate art: the whole image is the plate
-        regions = {int(p["box_frame"]): tuple(float(v) for v in p["box"])} if p.get("box") else None
+        a, b = p.get("frames", [0, n])
+        regions = {int(p["box_frame"]) - a: tuple(float(v) for v in p["box"])} if p.get("box") else None
         t0 = time.time()
-        log(f"-- track {p['name']} (ref {ref.shape[1]}x{ref.shape[0]}, box {p.get('box')})")
+        log(f"-- track {p['name']} (ref {ref.shape[1]}x{ref.shape[0]}, frames {a}-{b - 1}, box {p.get('box')}, "
+            f"corners {p.get('start_corners', '')!r})")
         try:
-            trk = core.track(frames, ref, track_mask=mask, regions=regions, min_confidence=p.get("min_fit", 0.35),
+            trk = core.track(frames[a:b], ref, track_mask=mask, regions=regions,
+                             min_confidence=p.get("min_fit", 0.35), start_corners=p.get("start_corners", ""),
+                             start_frame=int(p.get("start_frame", a)) - a, split_shots=p.get("split_shots", True),
                              log=log, progress=lambda d, t: None)
         except Exception as e:  # noqa: BLE001
             log(f"   TRACK FAILED: {e}")
@@ -230,13 +234,17 @@ def run_case(case, root, out_dir):
         log(f"-- apply {p['name']}")
         stats = {}
         try:
-            res, _, _ = core.render(cur, ref, trk, log=log, progress=lambda d, t: None, keep_alphas=False,
+            res, _, _ = core.render(cur[a:b], ref, trk, log=log, progress=lambda d, t: None, keep_alphas=False,
                                     stats=stats, **rkw)
         except Exception as e:  # noqa: BLE001
             log(f"   APPLY FAILED: {e}")
             report["plates"][p["name"]] = {"error": f"render: {e}"}
             continue
-        cur = res
+        cur[a:b] = res
+        del res
+        trk = dict(trk)
+        trk["H"] = [None] * a + list(trk["H"]) + [None] * (n - b)
+        trk["conf"] = [0.0] * a + list(trk["conf"]) + [0.0] * (n - b)
         tracks[p["name"]] = (trk, ref)
         report["plates"][p["name"]] = {"track_s": round(t1 - t0, 1), "apply_s": round(time.time() - t1, 1),
                                        "restored": stats.get("restored")}
