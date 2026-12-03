@@ -54,8 +54,9 @@ DEFAULTS = {
     "max_speed": 0.15,         # plate centre motion per frame, as a share of the plate width
     "repair_win": 10, "repair_k": 2.0, "repair_rel": 0.04, "repair_min_px": 1.5,
     "refine_min_cc": 0.9, "refine_max_move": 4.0,
-    "align_px": 2.0,           # max shift of the plate's own edges vs the anchor, frame px (or align_rel x width)
-    "align_rel": 0.03,
+    "align_px": 2.5,           # max shift of the plate's own edges vs the anchor, frame px (or align_rel x width);
+    "align_rel": 0.05,         # cut at two frames in a row over it, or one over twice it. A doubled print is a
+                               # half-letter off (~6 px on a 70 px plate); one blurred frame can read 2.4 px (Freed)
     "bold_at_80px": 4.0,       # art stroke growth (px at 1200 px art width) for an 80 px wide plate
     "inset": 0.04,             # restore area inset from the art's edges, share of its shorter side
     "margin": 0.0,             # ptr_core's own margin (0 = its default +3% for a given mask). NOT 0.001: with the
@@ -229,12 +230,14 @@ def anchor_pose(frames, art, mask, anchor, box, o):
     quad = np.asarray(trk["quad"], np.float32)
     H = trk["H"][anchor - a0]
     edges = edge_rect(frames[anchor], box)
-    if H is not None and edges is not None and iou_box(quad_of(H, quad), edges) >= float(o["min_pose_iou"]):
+    ref_rect = edges if edges is not None else box
+    if H is not None and iou_box(quad_of(H, quad), ref_rect) >= float(o["min_pose_iou"]):
         return H, quad, float(trk["conf"][anchor - a0] or 0.0), "artwork match"
     # The artwork match did not cover the plate (letters too garbled to match): take the plate's own edges.
     if edges is None:
-        raise LookupError(f"no plate edges found in the box on frame {anchor}; check the box is around the whole "
-                          "plate, in clip pixels on that frame")
+        raise LookupError(f"the artwork was not found on the plate in the box on frame {anchor}, and the plate's own "
+                          "edges are too faint to use; check the box is around the whole plate, in clip pixels on "
+                          "that frame")
     ah, aw = art.shape[:2]
     src = np.float32([[0, 0], [aw, 0], [aw, ah], [0, ah]])
     x0, y0, x1, y1 = edges
@@ -257,12 +260,14 @@ def edge_rect(frame, box):
     rx = slice(int(max(0, x0 + 0.2 * w)), int(min(fw, x1 - 0.2 * w)))
     px = gx[ry].mean(axis=0)
     py = gy[:, rx].mean(axis=1)
-    out = []
+    out, found = [], 0
     for prof, c, size in ((px, x0, w), (px, x1, w), (py, y0, h), (py, y1, h)):
         lo, hi = int(max(0, c - 0.15 * size)), int(min(len(prof) - 1, c + 0.15 * size))
         seg = prof[lo:hi + 1]
         if len(seg) < 3 or seg.max() < 3.0 * (np.median(prof) + 1e-3):
-            return None
+            out.append(float(c))                   # no clear edge on this side (a plate on a black grille): keep it
+            continue
+        found += 1
         i = int(np.argmax(seg))
         d = 0.0
         if 0 < i < len(seg) - 1:
@@ -270,6 +275,8 @@ def edge_rect(frame, box):
             den = a - 2 * b + cc
             d = float((a - cc) / (2 * den)) if den != 0 else 0.0
         out.append(lo + i + d + 0.5)
+    if found < 2:
+        return None
     x0, x1, y0, y1 = out
     if x1 - x0 < 0.6 * w or y1 - y0 < 0.6 * h:
         return None
@@ -493,6 +500,7 @@ def alignment(frames, H, anchor, art_shape, quad, o):
     n = len(H)
     for step in (-1, 1):
         t = anchor + step
+        over = []
         while 0 <= t < n and H[t] is not None:
             cur = _edge_offsets(frames[t], H[t], art_shape)
             w = width_of(quad_of(H[t], quad))
@@ -501,12 +509,17 @@ def alignment(frames, H, anchor, art_shape, quad, o):
             info["max_px"] = max(info["max_px"], round(dev, 2))
             limit = max(float(o["align_px"]), float(o["align_rel"]) * w)
             if dev > limit:
-                info.setdefault("cut_at", []).append({"frame": t, "px": round(dev, 2), "limit": round(limit, 2)})
-                u = t
-                while 0 <= u < n:
-                    H[u] = None
-                    u += step
-                break
+                over.append(t)
+                if dev > 2 * limit or len(over) >= 2:
+                    first = over[0]
+                    info.setdefault("cut_at", []).append({"frame": first, "px": round(dev, 2), "limit": round(limit, 2)})
+                    u = first
+                    while 0 <= u < n:
+                        H[u] = None
+                        u += step
+                    break
+            else:
+                over = []
             t += step
     return H, info
 
@@ -524,7 +537,7 @@ def bold_art(art, plate_w, o):
     return cv2.dilate(art, k), r
 
 
-def render_run(frames, out, art, mask, H, quad, o, logf):
+def render_run(frames, out, art, mask, H, quad, o, logf, rart=None, r=0):
     """ptr_core.render on a crop around the plate's path, over the run only; writes into `out`."""
     n = len(frames)
     run = [t for t in range(n) if H[t] is not None]
@@ -550,7 +563,8 @@ def render_run(frames, out, art, mask, H, quad, o, logf):
     rmask[inset:ah - inset, inset:aw - inset] = 1.0
     rmask *= mask
     plate_w = float(np.median([width_of(q) for q in Q]))
-    rart, r = bold_art(art, plate_w, o)
+    if rart is None:
+        rart, r = bold_art(art, plate_w, o)
     notes = []
     res, _, _ = core.render(crop, rart, trk, restore_mask=rmask, margin=float(o["margin"]), soften=float(o["soften"]),
                             area=o["area"], keep_alphas=False, log=notes.append, progress=lambda *_: None)
@@ -599,9 +613,11 @@ def art_match(frame, H, art):
     return float((p * q).sum() / d) if d > 1e-9 else 0.0
 
 
-def stillness(orig, out, H, quad):
-    """On frames where the clip's own plate does not change, the fixed plate must not change either."""
-    run = [t for t in range(len(H)) if H[t] is not None]
+def stillness(orig, out, H, quad, skip=()):
+    """On frames where the clip's own plate does not change, the fixed plate must not change either (cross-fade
+    frames, which change on purpose, are skipped)."""
+    skip = set(skip) | {t + 1 for t in skip}
+    run = [t for t in range(len(H)) if H[t] is not None and t not in skip]
     bad, checked = [], 0
     for t in run[1:]:
         if H[t - 1] is None:
@@ -721,9 +737,11 @@ def restore(spec):
             r["error"] = "no frame could be followed around the anchor"
             continue
         emit("PHASE", f"{name}: putting the artwork on")
-        span, box_c, bold, faded, before, soft = render_run(orig, out, art, mask, H, quad, o, log)
+        rart, bold = bold_art(art, float(np.median([width_of(quad_of(H[t], quad)) for t in run])), o)
+        span, box_c, bold, faded, before, soft = render_run(orig, out, art, mask, H, quad, o, log, rart, bold)
         r["softness"] = soft
-        m0, m1 = art_match(orig[anchor], H[anchor], art), art_match(out[anchor], H[anchor], art)
+        # scored against the artwork as it was put on (thickened strokes), so the thickening is not counted against it
+        m0, m1 = art_match(orig[anchor], H[anchor], rart), art_match(out[anchor], H[anchor], rart)
         r["art_match"] = {"clip": round(m0, 3), "fixed": round(m1, 3)}
         if m1 < max(float(o["min_art_match"]), m0 + float(o["min_art_gain"])):
             bx0, by0, bx1, by1 = box_c
@@ -744,7 +762,7 @@ def restore(spec):
         emit("PROGRESS", str(int(10 + 75 * (i + 1) / len(els))))
     fixed = [r for r in results if r.get("run")]
     for r in fixed:
-        r["checks"] = stillness(orig, out, r["_H"], r["_quad"])
+        r["checks"] = stillness(orig, out, r["_H"], r["_quad"], r.get("faded", ()))
         if r["checks"]["changed_while_still"]:
             warnings.append(f"{r['name']}: the fixed plate changes on {len(r['checks']['changed_while_still'])} frames "
                             "where the clip's own plate is still")
