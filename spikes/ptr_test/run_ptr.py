@@ -553,6 +553,17 @@ def run_case(case, root, out_dir):
             log(f"   APPLY FAILED: {e}")
             report["plates"][p["name"]] = {"error": f"render: {e}"}
             continue
+        nf = int(p.get("fade_in", 0))
+        starts = [t for t in range(len(res)) if trk["H"][t] is not None and (t == 0 or trk["H"][t - 1] is None)]
+        if nf > 0 and starts:                      # cross-fade original -> fixed where the fix starts (no snap)
+            for f0 in starts:
+                for k in range(nf):
+                    t = f0 + k
+                    if t >= len(res) or trk["H"][t] is None:
+                        break
+                    wgt = (k + 1) / (nf + 1)
+                    res[t] = cur[a + t] + wgt * (res[t] - cur[a + t])
+            log(f"   fade-in over {nf} frames from {[a + f for f in starts]}")
         cur[a:b] = res
         del res
         trk = dict(trk)

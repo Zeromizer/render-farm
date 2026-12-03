@@ -1,0 +1,115 @@
+{
+ "cases": [
+  {
+   "name": "kahmotor_r10_fade",
+   "src": "spikes/ptr_test/in/kah_take.mp4",
+   "plates": [
+    {
+     "name": "freed",
+     "ref": "spikes/ptr_test/in/kah_plate_freed.png",
+     "frames": [
+      95,
+      289
+     ],
+     "split_shots": false,
+     "box_frame": 285,
+     "box": [
+      45,
+      625,
+      160,
+      690
+     ],
+     "lock": "outline",
+     "bold": 4,
+     "inset": 0.04,
+     "lock_args": {
+      "anchor": -1,
+      "drop_fallback": true
+     },
+     "render": {
+      "area": "print only"
+     },
+     "repair": true,
+     "repair_args": {
+      "k": 2,
+      "rel": 0.04,
+      "win": 10
+     },
+     "fade_in": 8
+    },
+    {
+     "name": "stepwgn",
+     "ref": "spikes/ptr_test/in/kah_plate_stepwgn.png",
+     "frames": [
+      175,
+      289
+     ],
+     "split_shots": false,
+     "box_frame": 285,
+     "box": [
+      295,
+      615,
+      420,
+      688
+     ],
+     "lock": "outline",
+     "bold": 4,
+     "inset": 0.04,
+     "lock_args": {
+      "anchor": -1,
+      "drop_fallback": true
+     },
+     "render": {
+      "area": "print only"
+     },
+     "repair": true,
+     "repair_args": {
+      "k": 2,
+      "rel": 0.04,
+      "win": 10
+     }
+    },
+    {
+     "name": "hrv",
+     "ref": "spikes/ptr_test/in/kah_plate_hrv.png",
+     "frames": [
+      205,
+      289
+     ],
+     "split_shots": false,
+     "box_frame": 285,
+     "box": [
+      600,
+      630,
+      760,
+      700
+     ],
+     "lock": "outline",
+     "bold": 4,
+     "inset": 0.04,
+     "lock_args": {
+      "anchor": -1,
+      "drop_fallback": true,
+      "pad": 0.25
+     },
+     "render": {
+      "area": "print only"
+     },
+     "repair": true,
+     "repair_args": {
+      "k": 2,
+      "rel": 0.04,
+      "win": 10
+     },
+     "fade_in": 8
+    }
+   ],
+   "compare": [
+    {
+     "label": "r8 (snap)",
+     "path": "spikes/ptr_test/in/r8/ptr.mp4"
+    }
+   ]
+  }
+ ]
+}
