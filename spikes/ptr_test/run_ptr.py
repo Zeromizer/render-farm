@@ -465,7 +465,7 @@ def extend_chain(frames, trk, args):
         while 0 <= t < n and H[t] is None:
             s = t - step
             vel = (H[s] @ np.linalg.inv(H[s - step])) if 0 <= s - step < n and H[s - step] is not None else np.eye(3)
-            Ht, cc = neighbour_ecc(frames[s], frames[t], H[s], vel @ H[s])
+            Ht, cc = neighbour_ecc(frames[s], frames[t], H[s], vel @ H[s], quad)
             if Ht is None or cc < min_cc:
                 break
             q = core._project(Ht, quad)
@@ -478,7 +478,7 @@ def extend_chain(frames, trk, args):
     # gaps inside the run (dropped frames between locked ones): fill from the earlier side
     for t in range(1, n - 1):
         if H[t] is None and H[t - 1] is not None and any(H[u] is not None for u in range(t + 1, n)):
-            Ht, cc = neighbour_ecc(frames[t - 1], frames[t], H[t - 1], H[t - 1])
+            Ht, cc = neighbour_ecc(frames[t - 1], frames[t], H[t - 1], H[t - 1], quad)
             if Ht is not None and cc >= min_cc:
                 H[t], conf[t] = Ht, cmax
                 added.append((int(t), round(cc, 3)))
