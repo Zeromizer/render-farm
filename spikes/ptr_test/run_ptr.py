@@ -411,6 +411,83 @@ def finish_rebuilt(frames, trk, repaired, args):
     return trk, {"dropped_ends": dropped, "refined": refined, "kept_interp": kept}
 
 
+def neighbour_ecc(f_s, f_t, H_s, H_guess, quad, pad=0.3, inner=0.04):
+    """Pose in frame t from the pose in neighbour frame s: affine ECC on the plate outline + bumper (lettering
+    masked), window around both poses, seeded by H_guess. Returns (H_t, cc) or (None, 0)."""
+    fh, fw = f_s.shape[:2]
+    qs = core._project(H_s, quad).astype(np.float32)
+    qg = core._project(H_guess, quad).astype(np.float32)
+    w = float(np.linalg.norm(qs[1] - qs[0]))
+    x0 = int(max(0, min(qs[:, 0].min(), qg[:, 0].min()) - pad * w))
+    y0 = int(max(0, min(qs[:, 1].min(), qg[:, 1].min()) - pad * w))
+    x1 = int(min(fw, max(qs[:, 0].max(), qg[:, 0].max()) + pad * w))
+    y1 = int(min(fh, max(qs[:, 1].max(), qg[:, 1].max()) + pad * w))
+    if x1 - x0 < 16 or y1 - y0 < 8:
+        return None, 0.0
+    up = max(1.0, 240.0 / max(1, x1 - x0))
+    S = np.array([[up, 0, -x0 * up], [0, up, -y0 * up], [0, 0, 1.0]])
+    size = (int(round((x1 - x0) * up)), int(round((y1 - y0) * up)))
+
+    def win(f):
+        g = cv2.cvtColor(np.ascontiguousarray(f), cv2.COLOR_RGB2GRAY)
+        return cv2.GaussianBlur(cv2.warpPerspective(g, S, size, flags=cv2.INTER_CUBIC), (0, 0), 1.0)
+    c = qs.mean(axis=0)
+    m = np.full((size[1], size[0]), 255, np.uint8)
+    cv2.fillConvexPoly(m, np.round(core._project(S, c + (qs - c) * (1 - 2 * inner))).astype(np.int32), 0)
+    G = S @ H_guess @ np.linalg.inv(H_s) @ np.linalg.inv(S)
+    init = (G / G[2, 2])[:2].astype(np.float32)
+    try:
+        cc, A = cv2.findTransformECC(win(f_s), win(f_t), init, cv2.MOTION_AFFINE,
+                                     (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 100, 1e-6), m, 5)
+    except cv2.error:
+        return None, 0.0
+    return core._norm(np.linalg.inv(S) @ np.vstack([A.astype(np.float64), [0, 0, 1]]) @ S @ H_s), float(cc)
+
+
+def extend_chain(frames, trk, args):
+    """Frames the anchor lock could not follow (fast drive-in): follow the plate frame to frame outwards from the
+    nearest locked frame, seeded by the last step's motion. Stops at the first frame that does not match clearly
+    (min_cc) or whose plate leaves the picture; path repair runs afterwards as the safety net."""
+    min_cc = float(args.get("min_cc", 0.9))
+    H = list(trk["H"])
+    conf = list(trk["conf"])
+    quad = np.asarray(trk["quad"], np.float32)
+    n = len(H)
+    fh, fw = frames.shape[1:3]
+    have = [t for t in range(n) if H[t] is not None]
+    if not have:
+        return trk, {"extended": []}
+    cmax = max(conf[t] for t in have)
+    added = []
+    for step in (-1, 1):
+        start = have[0] if step < 0 else have[-1]
+        t = start + step
+        while 0 <= t < n and H[t] is None:
+            s = t - step
+            vel = (H[s] @ np.linalg.inv(H[s - step])) if 0 <= s - step < n and H[s - step] is not None else np.eye(3)
+            Ht, cc = neighbour_ecc(frames[s], frames[t], H[s], vel @ H[s])
+            if Ht is None or cc < min_cc:
+                break
+            q = core._project(Ht, quad)
+            if q[:, 0].min() < 1 or q[:, 1].min() < 1 or q[:, 0].max() > fw - 2 or q[:, 1].max() > fh - 2:
+                break
+            H[t] = Ht
+            conf[t] = cmax
+            added.append((int(t), round(cc, 3)))
+            t += step
+    # gaps inside the run (dropped frames between locked ones): fill from the earlier side
+    for t in range(1, n - 1):
+        if H[t] is None and H[t - 1] is not None and any(H[u] is not None for u in range(t + 1, n)):
+            Ht, cc = neighbour_ecc(frames[t - 1], frames[t], H[t - 1], H[t - 1])
+            if Ht is not None and cc >= min_cc:
+                H[t], conf[t] = Ht, cmax
+                added.append((int(t), round(cc, 3)))
+    trk = dict(trk)
+    trk["H"], trk["conf"] = H, conf
+    log(f"   extend: {len(added)} frames followed frame to frame: {[t for t, _ in added]}")
+    return trk, {"extended": added}
+
+
 # ------------------------------------------------------------------------------------------------------ main
 def run_case(case, root, out_dir):
     name = case["name"]
@@ -445,6 +522,9 @@ def run_case(case, root, out_dir):
         lock_info = None
         if p.get("lock") == "outline":
             trk, lock_info = outline_lock(frames[a:b], trk, p.get("lock_args", {}))
+            if p.get("extend"):
+                trk, ext = extend_chain(frames[a:b], trk, p.get("extend_args", {}))
+                lock_info.update(ext)
         if p.get("repair"):
             trk, rep = repair_path(trk, p.get("repair_args", {}))
             lock_info = dict(lock_info or {}, **rep)
