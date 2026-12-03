@@ -347,6 +347,70 @@ def repair_path(trk, args):
     return trk, {"repaired": repaired}
 
 
+def finish_rebuilt(frames, trk, repaired, args):
+    """After repair_path: a rebuilt frame at the start or end of the plate's run (no good frame on one side, so its
+    pose was extrapolated) is dropped: the clip's own plate stays there and the print starts a frame later.
+    A rebuilt frame inside the run is fine-tuned against its nearest good neighbour: ECC (affine) on the plate's
+    outline and the bumper with the lettering masked, seeded by the interpolated pose; kept only if it lands close
+    to that pose (max_move px) with a clear match (min_cc)."""
+    pad = float(args.get("pad", 0.3))
+    inner = float(args.get("inner", 0.04))
+    max_move = float(args.get("max_move", 4.0))
+    min_cc = float(args.get("min_cc", 0.9))
+    H = list(trk["H"])
+    conf = list(trk["conf"])
+    quad = np.asarray(trk["quad"], np.float32)
+    n = len(H)
+    rebuilt = {t for t, d in repaired if d != "dropped"}
+    good = [t for t in range(n) if H[t] is not None and t not in rebuilt]
+    if not good:
+        return trk, {}
+    first, last = good[0], good[-1]
+    dropped, refined, kept = [], [], []
+    fh, fw = frames.shape[1:3]
+    for t in sorted(rebuilt):
+        if t < first or t > last:
+            H[t] = None
+            conf[t] = 0.0
+            dropped.append(t)
+            continue
+        s = min(good, key=lambda g: abs(g - t))
+        qs = core._project(H[s], quad).astype(np.float32)
+        qt = core._project(H[t], quad).astype(np.float32)
+        w = float(np.linalg.norm(qs[1] - qs[0]))
+        x0 = int(max(0, min(qs[:, 0].min(), qt[:, 0].min()) - pad * w))
+        y0 = int(max(0, min(qs[:, 1].min(), qt[:, 1].min()) - pad * w))
+        x1 = int(min(fw, max(qs[:, 0].max(), qt[:, 0].max()) + pad * w))
+        y1 = int(min(fh, max(qs[:, 1].max(), qt[:, 1].max()) + pad * w))
+        up = max(1.0, 240.0 / max(1, x1 - x0))
+        S = np.array([[up, 0, -x0 * up], [0, up, -y0 * up], [0, 0, 1.0]])
+        size = (int(round((x1 - x0) * up)), int(round((y1 - y0) * up)))
+        win = lambda f: cv2.GaussianBlur(cv2.warpPerspective(   # noqa: E731
+            cv2.cvtColor(np.ascontiguousarray(f), cv2.COLOR_RGB2GRAY), S, size, flags=cv2.INTER_CUBIC), (0, 0), 1.0)
+        c = qs.mean(axis=0)
+        m = np.full((size[1], size[0]), 255, np.uint8)
+        cv2.fillConvexPoly(m, np.round(core._project(S, c + (qs - c) * (1 - 2 * inner))).astype(np.int32), 0)
+        G = S @ H[t] @ np.linalg.inv(H[s]) @ np.linalg.inv(S)   # interpolated motion s -> t, window coords
+        init = (G / G[2, 2])[:2].astype(np.float32)
+        try:
+            cc, A = cv2.findTransformECC(win(frames[s]), win(frames[t]), init, cv2.MOTION_AFFINE,
+                                         (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 100, 1e-6), m, 5)
+        except cv2.error:
+            cc, A = 0.0, None
+        if A is not None and cc >= min_cc:
+            Hn = core._norm(np.linalg.inv(S) @ np.vstack([A.astype(np.float64), [0, 0, 1]]) @ S @ H[s])
+            move = float(np.abs(core._project(Hn, quad) - qt).max())
+            if move <= max_move:
+                H[t] = Hn
+                refined.append((int(t), round(float(cc), 3), round(move, 1)))
+                continue
+        kept.append(int(t))
+    trk = dict(trk)
+    trk["H"], trk["conf"] = H, conf
+    log(f"   rebuilt frames: dropped at run ends {dropped}, refined {refined}, kept as interpolated {kept}")
+    return trk, {"dropped_ends": dropped, "refined": refined, "kept_interp": kept}
+
+
 # ------------------------------------------------------------------------------------------------------ main
 def run_case(case, root, out_dir):
     name = case["name"]
@@ -384,6 +448,8 @@ def run_case(case, root, out_dir):
         if p.get("repair"):
             trk, rep = repair_path(trk, p.get("repair_args", {}))
             lock_info = dict(lock_info or {}, **rep)
+            trk, fin = finish_rebuilt(frames[a:b], trk, rep["repaired"], p.get("finish_args", {}))
+            lock_info.update(fin)
         t1 = time.time()
         log(f"-- apply {p['name']}")
         stats = {}
