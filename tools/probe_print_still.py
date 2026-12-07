@@ -13,6 +13,11 @@ import subprocess
 import sys
 import time
 
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:  # noqa: BLE001
+    pass
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "worker"))
 
@@ -30,7 +35,7 @@ class Beat:
 
 
 def log(line):
-    print(line, flush=True)
+    print(hf._clean(str(line)).encode("ascii", "replace").decode("ascii"), flush=True)
 
 
 def ffmpeg():
