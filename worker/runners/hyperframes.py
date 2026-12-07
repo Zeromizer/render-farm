@@ -29,6 +29,8 @@ params (jsonb):
                 same reason: params is one shared jsonb and `output` belongs to the
                 python engine.
   at            seconds into the composition for a still (default 0)
+  print         still only: {width, height, dpi?} final pixels for print. One capture
+                at a raised device scale (see print_still.py), never tiles.
   renderer      "hyperframes" keeps the job off Kinetograph, "kinetograph" asks for it while
                 KINETOGRAPH_ROUTE=test (runners/kinetograph.py, which also lists who is eligible)
   assets        manifest — handled by render_worker before this runner
@@ -57,7 +59,7 @@ import config
 import locks
 import proc
 from git_cache import rmtree_robust
-from runners import kinetograph
+from runners import kinetograph, print_still
 
 DEFAULT_VERSION = "0.8.26"
 FORMAT_OUT = {
@@ -357,6 +359,15 @@ def _snapshot(cli, project_dir, entry, params, work_dir, tmp_dir, heartbeat, log
     # the tree as it found it.
     cmd = cli + ["snapshot", project_dir, "--at", f"{at:g}", "--frames", "1",
                  "--no-end", "--output", out_dir, "--json"]
+    spec = None
+    if params.get("print") is not None:
+        # A print-size still: one capture at a raised device scale, never tiles.
+        spec = print_still.parse_spec(params["print"])
+        with open(os.path.join(project_dir, entry), encoding="utf-8", errors="replace") as f:
+            zoom, scale = print_still.plan(spec, print_still.composition_size(f.read()))
+        cmd += zoom
+        log(f"print still: {spec['width']}x{spec['height']} at {scale:.4f}x the composition"
+            + (f", {spec['dpi']:g} dpi" if spec["dpi"] else ""))
     index = os.path.join(project_dir, "index.html")
     backup = None
     swap = os.path.normcase(os.path.abspath(os.path.join(project_dir, entry))) != os.path.normcase(os.path.abspath(index))
@@ -375,5 +386,38 @@ def _snapshot(cli, project_dir, entry, params, work_dir, tmp_dir, heartbeat, log
     pngs = sorted(f for f in os.listdir(out_dir) if f.lower().endswith(".png")) if os.path.isdir(out_dir) else []
     if not pngs:
         raise RuntimeError("hyperframes snapshot produced no PNG")
+    out = os.path.join(out_dir, pngs[0])
+    if spec:
+        out = _finish_print(out, spec, work_dir, log)
     heartbeat.progress = 95
-    return os.path.join(out_dir, pngs[0]), "png", "image/png"
+    return out, "png", "image/png"
+
+
+def _finish_print(path, spec, work_dir, log):
+    """Bring a zoom capture to the exact print pixels and stamp its dpi.
+
+    The capture covers the target on both axes, so this is a shrink of a few
+    pixels at most (device-scale rounding); anything bigger means the capture
+    went wrong and must not be papered over with a resize."""
+    w, h = print_still.png_size(path)
+    tw, th = spec["width"], spec["height"]
+    log(f"print still: captured {w}x{h}")
+    if (w, h) != (tw, th):
+        if abs(w - tw) > max(8, tw * 0.002) or abs(h - th) > max(8, th * 0.002):
+            raise RuntimeError(f"print capture came back {w}x{h}, expected about {tw}x{th}")
+        d = _ffmpeg_dir()
+        ffmpeg = os.path.join(d, "ffmpeg.exe") if d and os.path.exists(os.path.join(d, "ffmpeg.exe")) else "ffmpeg"
+        fixed = os.path.join(work_dir, "print.png")
+        r = subprocess.run([ffmpeg, "-v", "error", "-y", "-i", path, "-vf", f"scale={tw}:{th}:flags=lanczos",
+                            "-frames:v", "1", fixed], capture_output=True, text=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if r.returncode != 0:
+            raise RuntimeError(f"print resize failed: {r.stderr.strip()[:400]}")
+        path = fixed
+        w, h = print_still.png_size(path)
+        if (w, h) != (tw, th):
+            raise RuntimeError(f"print resize gave {w}x{h}, expected {tw}x{th}")
+        log(f"print still: resized to {tw}x{th}")
+    if spec["dpi"]:
+        print_still.set_dpi(path, spec["dpi"])
+    return path
