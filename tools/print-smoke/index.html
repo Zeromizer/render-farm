@@ -1,0 +1,26 @@
+<!doctype html>
+<html><head><meta charset="UTF-8" />
+<meta name="viewport" content="width=1402, height=1122" />
+<script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+html, body { width:1402px; height:1122px; overflow:hidden; background:#0a2a63; font-family: Arial, sans-serif; }
+#root { position:relative; width:1402px; height:1122px; overflow:hidden;
+        background: radial-gradient(circle at 30% 20%, #1f5fd1, #06224f 70%); }
+#title { position:absolute; left:60px; top:60px; color:#fff; font-size:64px; font-weight:700; }
+#small { position:absolute; left:60px; top:200px; color:#fff; font-size:12px; width:600px; line-height:1.4; }
+#edge { position:absolute; inset:0; border:6px solid #ffcc00; }
+</style></head>
+<body>
+<div id="root" data-composition-id="main" data-start="0" data-duration="1" data-width="1402" data-height="1122">
+  <div id="edge"></div>
+  <div id="title">PRINT SMOKE 1.5 m x 1.2 m</div>
+  <div id="small">LGXCE4CB0S0000001 LGXCE4CB0S0000002 LGXCE4CB0S0000003 small 12 px type that must stay crisp at print size.</div>
+</div>
+<script>
+window.__timelines = window.__timelines || {};
+const tl = gsap.timeline({ paused: true });
+tl.to("#title", { opacity: 1, duration: 1 }, 0);
+window.__timelines["main"] = tl;
+</script>
+</body></html>

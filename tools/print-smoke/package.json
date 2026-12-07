@@ -1,0 +1,1 @@
+{"name":"print-smoke","private":true,"type":"module","scripts":{"render":"npx --yes hyperframes@0.8.155 render"}}
