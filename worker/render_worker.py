@@ -53,7 +53,7 @@ import assets
 import cloud_lane
 import config
 import db
-from still import make_still
+from still import IMAGE_EXTS, make_still
 import fetch_lane
 import git_cache
 import light_lane
@@ -196,7 +196,9 @@ def run_job(job, log=log):
         still_local = make_still(out_local, ext, os.path.join(work_dir, "still.jpg"), log)
         if still_local:
             try:
-                poster = db.upload_file(f"outputs/{jid}.jpg", still_local, "image/jpeg")
+                # An image's preview must not land on its own output (a jpeg still IS outputs/<id>.jpg).
+                name = f"outputs/{jid}-preview.jpg" if (ext or "").lower() in IMAGE_EXTS else f"outputs/{jid}.jpg"
+                poster = db.upload_file(name, still_local, "image/jpeg")
             except Exception as e:
                 log(f"still: upload failed ({str(e)[:160]})")
 
