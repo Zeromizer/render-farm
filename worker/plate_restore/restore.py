@@ -67,6 +67,7 @@ DEFAULTS = {
     "fade": 8,
     "min_run_warn": 12,
     "min_art_gain": 0.05,      # the fixed plate must read more like the artwork than the clip's did, by this much
+    "lettering_inside": 0.9,   # lettering-only artwork: share of its match that must lie inside the plate
     "no_lettering_match": 0.15,  # the clip reads under this like the artwork: no lettering there to repair
     "min_art_match": 0.65,     # ... and at least this much (gradient correlation, straightened plate). Calibrated on
                                # 4 plates (2026-12-03): Kah Motor Freed/STEP WGN/HR-V clean at 0.73/0.82/0.92
@@ -283,8 +284,10 @@ def window_ecc(fa, fb, H_a, H_guess, quad, pad, inner, motion, min_cc):
 
 
 # ------------------------------------------------------------------------------------------------ steps
-def anchor_pose(frames, art, mask, anchor, box, o):
-    """ptr_core.track on a few frames around the anchor, seeded by the agent's box; the pose at the anchor."""
+def anchor_pose(frames, art, mask, anchor, box, o, lettering=False):
+    """ptr_core.track on a few frames around the anchor, seeded by the agent's box; the pose at the anchor.
+    lettering=True: art is only the lettering (trim_to_lettering), so the match must sit INSIDE the plate rather than
+    cover it, and there is no plate-edge fallback."""
     n = len(frames)
     a0, a1 = max(0, anchor - int(o["anchor_window"])), min(n, anchor + int(o["anchor_window"]) + 1)
     sub = frames[a0:a1].astype(np.float32) / 255.0
@@ -299,6 +302,10 @@ def anchor_pose(frames, art, mask, anchor, box, o):
     ref_rect = edges if edges is not None else box
     if H is not None and iou_box(quad_of(H, quad), ref_rect) >= float(o["min_pose_iou"]):
         return H, quad, float(trk["conf"][anchor - a0] or 0.0), "artwork match"
+    if lettering:
+        if H is not None and inside_share(quad_of(H, quad), ref_rect) >= float(o["lettering_inside"]):
+            return H, quad, float(trk["conf"][anchor - a0] or 0.0), "lettering match"
+        raise LookupError(f"the artwork's lettering was not found inside the plate on frame {anchor}")
     # The artwork match did not cover the plate (letters too garbled to match): take the plate's own edges.
     if edges is None:
         raise LookupError(f"the artwork was not found on the plate in the box on frame {anchor}, and the plate's own "
@@ -311,6 +318,41 @@ def anchor_pose(frames, art, mask, anchor, box, o):
     dst = np.float32([[x0, y0], [x1, y0], [x1, y1], [x0, y1]])
     q = np.float32([[0, 0], [aw, 0], [aw, ah], [0, ah]])
     return core._norm(cv2.getPerspectiveTransform(src, dst).astype(np.float64)), q, 0.9, "plate edges"
+
+
+def inside_share(q, rect, pad=0.1):
+    """Share of quad q's area inside rect (grown by pad of its size), 0 when q covers under a fifth of the rect."""
+    x0, y0, x1, y1 = rect
+    px, py = pad * (x1 - x0), pad * (y1 - y0)
+    r = np.float32([[x0 - px, y0 - py], [x1 + px, y0 - py], [x1 + px, y1 + py], [x0 - px, y1 + py]])
+    q = np.float32(q)
+    aq = abs(cv2.contourArea(q))
+    if aq <= 0 or aq < 0.2 * (x1 - x0) * (y1 - y0):
+        return 0.0
+    inter, _ = cv2.intersectConvexConvex(cv2.convexHull(q), r)
+    return float(inter) / aq
+
+
+def trim_to_lettering(art, mask, thr=0.24):
+    """The artwork cut down to its lettering (ink against the plate's own colour) with a small margin, for a clip
+    whose plate Seedance drew in other proportions: the Titan plate (12-04) is 5:1 on the dealer's photo and 3.4:1 in
+    the clip with the logo drawn larger, so the whole face pinned to the clip's plate put the letters at the wrong
+    size, while the lettering alone lines up with the clip's letters. None when there is nothing to trim."""
+    if mask.min() < 0.5:
+        return None
+    g = cv2.cvtColor((np.clip(art, 0, 1) * 255).astype(np.uint8), cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.0
+    ink = (np.abs(g - float(np.median(g))) > thr).astype(np.uint8)
+    ink = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    ys, xs = np.nonzero(ink)
+    if len(xs) < 50:
+        return None
+    h, w = g.shape
+    x0, x1, y0, y1 = int(xs.min()), int(xs.max()), int(ys.min()), int(ys.max())
+    mx, my = int(0.06 * (x1 - x0)), int(0.2 * (y1 - y0))
+    x0, x1, y0, y1 = max(0, x0 - mx), min(w, x1 + mx + 1), max(0, y0 - my), min(h, y1 + my + 1)
+    if (x1 - x0) > 0.85 * w and (y1 - y0) > 0.85 * h:
+        return None
+    return art[y0:y1, x0:x1].copy(), mask[y0:y1, x0:x1].copy(), [x0, y0, x1, y1]
 
 
 def edge_rect(frame, box):
@@ -793,12 +835,26 @@ def restore(spec):
         art_info = {}
         art, mask, src_w = load_art(el["art"], art_info)
         if art_info:
-            r["artwork"] = {"cropped_from_photo": art_info["cropped_from_photo"]}
+            r.setdefault("artwork", {})["cropped_from_photo"] = art_info["cropped_from_photo"]
             log(f"  {name}: the artwork is a photo of the plate on a car; cropped to the plate face")
         try:
             Ha, quad, conf, pose_from = anchor_pose(orig, art, mask, anchor, box, o)
+            err = None
         except LookupError as e:
-            r["error"] = str(e)
+            Ha, pose_from, err = None, None, e
+        if pose_from != "artwork match":
+            # The whole artwork did not line up with the clip's letters: try its lettering alone.
+            t = trim_to_lettering(art, mask)
+            if t is not None:
+                try:
+                    Ha, quad, conf, pose_from = anchor_pose(orig, t[0], t[1], anchor, box, o, lettering=True)
+                    art, mask = t[0], t[1]
+                    r.setdefault("artwork", {})["trimmed_to_lettering"] = t[2]
+                    log(f"  {name}: the whole artwork did not line up; using its lettering alone")
+                except LookupError:
+                    pass
+        if Ha is None:
+            r["error"] = str(err)
             continue
         # Measured, not applied: Seedance can draw the plate's rectangle a few px wider than the artwork while its
         # letters sit right (Kah Motor HR-V: -4/+3 px). Stretching the artwork to the rectangle moved the new letters
