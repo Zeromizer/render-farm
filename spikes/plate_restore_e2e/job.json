@@ -1,10 +1,149 @@
-{"cases": [
- {"name": "kahmotor", "clip": "spikes/plate_restore_e2e/in/kah_take.mp4", "anchor_frame": -1, "expect": "fixed",
-  "elements": [
-   {"name": "freed", "art": "spikes/plate_restore_e2e/in/kah_plate_freed.png", "box": [64, 641, 136, 675], "reads": "FREED e:HEV 1.5 HE7"},
-   {"name": "stepwgn", "art": "spikes/plate_restore_e2e/in/kah_plate_stepwgn.png", "box": [317, 632, 399, 669], "reads": "All-New STEP WGN SPADA e:HEV 2.0"},
-   {"name": "hrv", "art": "spikes/plate_restore_e2e/in/kah_plate_hrv.png", "box": [626, 653, 730, 679], "reads": "HR-V 1.5 DX"}],
-  "compare": [{"label": "r10 (hand-tuned)", "path": "spikes/plate_restore_e2e/in/kah_r10.mp4"}]},
- {"name": "ole911", "clip": "spikes/plate_restore_e2e/in/ole_src.mp4", "anchor_frame": 90, "expect": "refused",
-  "elements": [{"name": "ole", "art": "spikes/plate_restore_e2e/in/ole_plate_art.png", "box": [486, 644, 598, 676], "reads": "OLE SUPERCARS"}]}
-]}
+{
+ "cases": [
+  {
+   "name": "kahmotor",
+   "clip": "spikes/plate_restore_e2e/in/kah_take.mp4",
+   "anchor_frame": -1,
+   "expect": "fixed",
+   "elements": [
+    {
+     "name": "freed",
+     "art": "spikes/plate_restore_e2e/in/kah_plate_freed.png",
+     "box": [
+      64,
+      641,
+      136,
+      675
+     ],
+     "reads": "FREED e:HEV 1.5 HE7"
+    },
+    {
+     "name": "stepwgn",
+     "art": "spikes/plate_restore_e2e/in/kah_plate_stepwgn.png",
+     "box": [
+      317,
+      632,
+      399,
+      669
+     ],
+     "reads": "All-New STEP WGN SPADA e:HEV 2.0"
+    },
+    {
+     "name": "hrv",
+     "art": "spikes/plate_restore_e2e/in/kah_plate_hrv.png",
+     "box": [
+      626,
+      653,
+      730,
+      679
+     ],
+     "reads": "HR-V 1.5 DX"
+    }
+   ],
+   "compare": [
+    {
+     "label": "r10 (hand-tuned)",
+     "path": "spikes/plate_restore_e2e/in/kah_r10.mp4"
+    }
+   ]
+  },
+  {
+   "name": "ole911",
+   "clip": "spikes/plate_restore_e2e/in/ole_src.mp4",
+   "anchor_frame": 90,
+   "expect": "refused",
+   "elements": [
+    {
+     "name": "ole",
+     "art": "spikes/plate_restore_e2e/in/ole_plate_art.png",
+     "box": [
+      486,
+      644,
+      598,
+      676
+     ],
+     "reads": "OLE SUPERCARS"
+    }
+   ]
+  },
+  {
+   "name": "titan_photo_art",
+   "clip": "spikes/plate_restore_e2e/in/titan_clip.mp4",
+   "anchor_frame": 36,
+   "expect": "fixed",
+   "elements": [
+    {
+     "name": "front plate",
+     "art": "spikes/plate_restore_e2e/in/titan_art.png",
+     "box": [
+      50,
+      855,
+      178,
+      900
+     ],
+     "reads": "TITAN MOTORING (Tm shield logo)"
+    }
+   ]
+  },
+  {
+   "name": "odyssey_small",
+   "clip": "spikes/plate_restore_e2e/in/odyssey_clip.mp4",
+   "anchor_frame": -1,
+   "expect": "refused",
+   "expect_error": "too small",
+   "elements": [
+    {
+     "name": "front plate",
+     "art": "spikes/plate_restore_e2e/in/odyssey_art.png",
+     "box": [
+      141,
+      626,
+      208,
+      668
+     ],
+     "reads": "HONDA ODYSSEY"
+    }
+   ]
+  },
+  {
+   "name": "regency_empty_bracket",
+   "clip": "spikes/plate_restore_e2e/in/regency_front_clip.mp4",
+   "anchor_frame": 168,
+   "expect": "refused",
+   "expect_error": "patch_clip",
+   "elements": [
+    {
+     "name": "front plate",
+     "art": "spikes/plate_restore_e2e/in/regency_art.png",
+     "box": [
+      288,
+      824,
+      438,
+      931
+     ],
+     "reads": "The Car Regency"
+    }
+   ]
+  },
+  {
+   "name": "regency_bare_tailgate",
+   "clip": "spikes/plate_restore_e2e/in/regency_rear_clip.mp4",
+   "anchor_frame": 44,
+   "expect": "refused",
+   "expect_error": "patch_clip",
+   "elements": [
+    {
+     "name": "rear plate",
+     "art": "spikes/plate_restore_e2e/in/regency_art.png",
+     "box": [
+      435,
+      720,
+      525,
+      784
+     ],
+     "reads": "The Car Regency"
+    }
+   ]
+  }
+ ]
+}
