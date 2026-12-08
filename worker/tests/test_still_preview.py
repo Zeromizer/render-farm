@@ -6,9 +6,39 @@ import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+WORKER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+EXTRACT_DIR = os.path.join(WORKER, "extract")
 
-import still  # noqa: E402
+
+def _norm(p):
+    return os.path.normcase(os.path.abspath(p or "."))
+
+
+def _import_still():
+    """Import still.py as the worker does, whatever ran before.
+
+    tests/test_layers.py puts worker/extract first on sys.path, so in a full
+    discover `extract` resolves to worker/extract/extract.py (which needs cv2)
+    instead of the worker/extract namespace package that still.py's
+    `from extract.common import ...` means. In the worker process extract is
+    never on sys.path, so this is a test-order problem only: import with the
+    worker's own path, then put back whatever the other tests had bound."""
+    saved_path = list(sys.path)
+    saved = {k: v for k, v in sys.modules.items() if k == "extract" or k.startswith("extract.")}
+    try:
+        for k in saved:
+            del sys.modules[k]
+        sys.path[:] = [WORKER] + [p for p in saved_path if _norm(p) != _norm(EXTRACT_DIR)]
+        import still as mod
+        return mod
+    finally:
+        sys.path[:] = saved_path
+        for k in [k for k in sys.modules if k == "extract" or k.startswith("extract.")]:
+            del sys.modules[k]
+        sys.modules.update(saved)
+
+
+still = _import_still()
 
 
 class PreviewSize(unittest.TestCase):
