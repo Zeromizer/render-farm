@@ -203,6 +203,31 @@ class Synthetic(unittest.TestCase):
         self.assertTrue(all(out[t] is None for t in lag), info)
         self.assertIsNotNone(out[18])
 
+    def test_photo_of_the_plate_is_cropped_to_its_face(self):
+        # Dealers send a photo of the plate on the car (Titan 12-04, Car Regency Odyssey 12-08): the whole photo was
+        # taken as the plate face and the letters could not line up. Clean artwork must pass through untouched.
+        rng = np.random.default_rng(5)
+        photo = (cv2.GaussianBlur(rng.random((400, 900)).astype(np.float32), (0, 0), 2) * 90 + 20).astype(np.uint8)
+        photo = np.dstack([photo] * 3)
+        face = cv2.bitwise_not(_plate("AB 123", 600, 200))              # light plate, dark letters
+        src = np.float32([[0, 0], [600, 0], [600, 200], [0, 200]])
+        dst = np.float32([[150, 110], [760, 100], [750, 300], [145, 310]])
+        M = cv2.getPerspectiveTransform(src, dst)
+        warped = cv2.warpPerspective(face, M, (900, 400))
+        inside = cv2.warpPerspective(np.full((200, 600), 255, np.uint8), M, (900, 400)) > 127
+        photo[inside] = warped[inside]
+        p = os.path.join(self.tmp, "photo_art.jpg")
+        cv2.imwrite(p, photo, [cv2.IMWRITE_JPEG_QUALITY, 92])
+        info = {}
+        rgb, _, src_w = restore.load_art(p, info)
+        self.assertIn("cropped_from_photo", info)
+        self.assertLess(float(np.abs(np.array(info["cropped_from_photo"]) - dst).max()), 6.0, info)
+        self.assertAlmostEqual(rgb.shape[1] / rgb.shape[0], 3.0, delta=0.25)
+        info = {}
+        rgb, _, _ = restore.load_art(self.art, info)                    # clean artwork: as it is
+        self.assertEqual(info, {})
+        self.assertEqual(rgb.shape[:2], (200, 600))
+
     def test_quality_gate_leaves_the_clip_alone(self):
         spec = self._spec(out=os.path.join(self.tmp, "gate-out.mp4"), options={"min_art_gain": 5.0})
         with self.assertRaises(RuntimeError) as cm:

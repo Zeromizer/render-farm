@@ -67,6 +67,8 @@ DEFAULTS = {
     "fade": 8,
     "min_run_warn": 12,
     "min_art_gain": 0.05,      # the fixed plate must read more like the artwork than the clip's did, by this much
+    "lettering_inside": 0.9,   # lettering-only artwork: share of its match that must lie inside the plate
+    "no_lettering_match": 0.15,  # the clip reads under this like the artwork: no lettering there to repair
     "min_art_match": 0.65,     # ... and at least this much (gradient correlation, straightened plate). Calibrated on
                                # 4 plates (2026-12-03): Kah Motor Freed/STEP WGN/HR-V clean at 0.73/0.82/0.92
                                # (+0.11/+0.09/+0.07); Ole 911 doubled at 0.55 (+0.03). Revisit with more clips.
@@ -138,7 +140,59 @@ def write_clip(frames, rate, src, out, crf):
 
 
 # ------------------------------------------------------------------------------------------------ helpers
-def load_art(path):
+def plate_face(img, min_area=0.2, max_area=0.92, min_rect=0.88):
+    """In a PHOTO of a plate (bumper, frame or grille around it), the plate's face: the largest four-sided region
+    that is plate-shaped, fills its rectangle and has the car around it (touches the image border on at most one
+    side). Returns its corners (tl, tr, br, bl) in image px, or None when the image already is the plate.
+    Live jobs 12-04/12-08 (Titan, Car Regency Odyssey) passed dealer photos of the plate on the car; the whole photo
+    was taken as the plate face, so its letters could not line up (match 0.35)."""
+    h, w = img.shape[:2]
+    s = 800.0 / max(h, w)
+    g = cv2.cvtColor(cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+    g = cv2.GaussianBlur(g, (0, 0), 1.5)
+    gh, gw = g.shape
+    e = cv2.dilate(cv2.Canny(g, 40, 120), np.ones((3, 3), np.uint8))
+    _, t = cv2.threshold(g, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    tol = 0.01 * max(gw, gh)
+    best = None
+    for m in (255 - e, t, 255 - t):                       # regions between edges; bright face; dark face
+        m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((max(3, gw // 60),) * 2, np.uint8))
+        for c in cv2.findContours(m, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]:
+            hull = cv2.convexHull(c)
+            a = cv2.contourArea(hull)
+            if not (min_area * gw * gh <= a <= max_area * gw * gh):
+                continue
+            (cx, cy), (rw, rh), ang = cv2.minAreaRect(hull)
+            if rw * rh <= 0 or a / (rw * rh) < min_rect or not 1.4 <= max(rw, rh) / max(1e-3, min(rw, rh)) <= 8:
+                continue
+            x, y, bw, bh = cv2.boundingRect(hull)
+            if (x <= tol) + (y <= tol) + (x + bw >= gw - tol) + (y + bh >= gh - tol) > 1:
+                continue
+            q = None
+            peri = cv2.arcLength(hull, True)
+            for eps in (0.01, 0.02, 0.03, 0.05):
+                ap = cv2.approxPolyDP(hull, eps * peri, True)
+                if len(ap) == 4:
+                    q = ap.reshape(4, 2).astype(np.float32)
+                    break
+            if q is None:
+                q = cv2.boxPoints(((cx, cy), (rw, rh), ang)).astype(np.float32)
+            if best is None or a > best[0]:
+                best = (a, q)
+    if best is None:
+        return None
+    q = best[1] / s
+    c = q.mean(0)
+    q = q[np.argsort(np.arctan2(q[:, 1] - c[1], q[:, 0] - c[0]))]
+    q = np.roll(q, -int(np.argmin(q.sum(1))), 0)
+    if q[1, 0] < q[3, 0]:
+        q = q[[0, 3, 2, 1]]
+    return q
+
+
+def load_art(path, info=None):
+    """The artwork as float RGB at most ART_W wide, its mask (alpha, else all ones) and its source width. A photo
+    of the plate on a car is cropped to the plate's face first (info["cropped_from_photo"] = the corners)."""
     img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
     if img is None:
         raise RuntimeError(f"cannot read the artwork {os.path.basename(path)}")
@@ -148,6 +202,16 @@ def load_art(path):
     elif img.shape[2] == 4:
         alpha = img[..., 3].astype(np.float32) / 255.0
         img = img[..., :3]
+    if alpha is None or alpha.min() > 0.99:               # cut-out artwork (real alpha) is the plate by definition
+        q = plate_face(img)
+        if q is not None:
+            fw_ = int(round(max(np.linalg.norm(q[1] - q[0]), np.linalg.norm(q[2] - q[3]))))
+            fh_ = int(round(max(np.linalg.norm(q[3] - q[0]), np.linalg.norm(q[2] - q[1]))))
+            M = cv2.getPerspectiveTransform(q, np.float32([[0, 0], [fw_, 0], [fw_, fh_], [0, fh_]]))
+            img = cv2.warpPerspective(img, M, (fw_, fh_), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+            alpha = None
+            if info is not None:
+                info["cropped_from_photo"] = np.round(q, 1).tolist()
     src_w = img.shape[1]
     if img.shape[1] > ART_W:
         s = ART_W / img.shape[1]
@@ -220,8 +284,10 @@ def window_ecc(fa, fb, H_a, H_guess, quad, pad, inner, motion, min_cc):
 
 
 # ------------------------------------------------------------------------------------------------ steps
-def anchor_pose(frames, art, mask, anchor, box, o):
-    """ptr_core.track on a few frames around the anchor, seeded by the agent's box; the pose at the anchor."""
+def anchor_pose(frames, art, mask, anchor, box, o, lettering=False):
+    """ptr_core.track on a few frames around the anchor, seeded by the agent's box; the pose at the anchor.
+    lettering=True: art is only the lettering (trim_to_lettering), so the match must sit INSIDE the plate rather than
+    cover it, and there is no plate-edge fallback."""
     n = len(frames)
     a0, a1 = max(0, anchor - int(o["anchor_window"])), min(n, anchor + int(o["anchor_window"]) + 1)
     sub = frames[a0:a1].astype(np.float32) / 255.0
@@ -236,17 +302,57 @@ def anchor_pose(frames, art, mask, anchor, box, o):
     ref_rect = edges if edges is not None else box
     if H is not None and iou_box(quad_of(H, quad), ref_rect) >= float(o["min_pose_iou"]):
         return H, quad, float(trk["conf"][anchor - a0] or 0.0), "artwork match"
+    if lettering:
+        if H is not None and inside_share(quad_of(H, quad), ref_rect) >= float(o["lettering_inside"]):
+            return H, quad, float(trk["conf"][anchor - a0] or 0.0), "lettering match"
+        raise LookupError(f"the artwork's lettering was not found inside the plate on frame {anchor}")
     # The artwork match did not cover the plate (letters too garbled to match): take the plate's own edges.
     if edges is None:
         raise LookupError(f"the artwork was not found on the plate in the box on frame {anchor}, and the plate's own "
                           "edges are too faint to use; check the box is around the whole plate, in clip pixels on "
-                          "that frame")
+                          "that frame. If the clip shows no plate there (a bare panel or an empty bracket), "
+                          "restore_lettering cannot add one: use patch_clip")
     ah, aw = art.shape[:2]
     src = np.float32([[0, 0], [aw, 0], [aw, ah], [0, ah]])
     x0, y0, x1, y1 = edges
     dst = np.float32([[x0, y0], [x1, y0], [x1, y1], [x0, y1]])
     q = np.float32([[0, 0], [aw, 0], [aw, ah], [0, ah]])
     return core._norm(cv2.getPerspectiveTransform(src, dst).astype(np.float64)), q, 0.9, "plate edges"
+
+
+def inside_share(q, rect, pad=0.1):
+    """Share of quad q's area inside rect (grown by pad of its size), 0 when q covers under a fifth of the rect."""
+    x0, y0, x1, y1 = rect
+    px, py = pad * (x1 - x0), pad * (y1 - y0)
+    r = np.float32([[x0 - px, y0 - py], [x1 + px, y0 - py], [x1 + px, y1 + py], [x0 - px, y1 + py]])
+    q = np.float32(q)
+    aq = abs(cv2.contourArea(q))
+    if aq <= 0 or aq < 0.2 * (x1 - x0) * (y1 - y0):
+        return 0.0
+    inter, _ = cv2.intersectConvexConvex(cv2.convexHull(q), r)
+    return float(inter) / aq
+
+
+def trim_to_lettering(art, mask, thr=0.24):
+    """The artwork cut down to its lettering (ink against the plate's own colour) with a small margin, for a clip
+    whose plate Seedance drew in other proportions: the Titan plate (12-04) is 5:1 on the dealer's photo and 3.4:1 in
+    the clip with the logo drawn larger, so the whole face pinned to the clip's plate put the letters at the wrong
+    size, while the lettering alone lines up with the clip's letters. None when there is nothing to trim."""
+    if mask.min() < 0.5:
+        return None
+    g = cv2.cvtColor((np.clip(art, 0, 1) * 255).astype(np.uint8), cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.0
+    ink = (np.abs(g - float(np.median(g))) > thr).astype(np.uint8)
+    ink = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    ys, xs = np.nonzero(ink)
+    if len(xs) < 50:
+        return None
+    h, w = g.shape
+    x0, x1, y0, y1 = int(xs.min()), int(xs.max()), int(ys.min()), int(ys.max())
+    mx, my = int(0.06 * (x1 - x0)), int(0.2 * (y1 - y0))
+    x0, x1, y0, y1 = max(0, x0 - mx), min(w, x1 + mx + 1), max(0, y0 - my), min(h, y1 + my + 1)
+    if (x1 - x0) > 0.85 * w and (y1 - y0) > 0.85 * h:
+        return None
+    return art[y0:y1, x0:x1].copy(), mask[y0:y1, x0:x1].copy(), [x0, y0, x1, y1]
 
 
 def edge_rect(frame, box):
@@ -726,11 +832,29 @@ def restore(spec):
             r["error"] = (f"too small: the box is {box[2] - box[0]:.0f} px wide, under {o['min_plate_px']:.0f} px; "
                           "lettering this small cannot hold detail. Fix the still and generate the shot again.")
             continue
-        art, mask, src_w = load_art(el["art"])
+        art_info = {}
+        art, mask, src_w = load_art(el["art"], art_info)
+        if art_info:
+            r.setdefault("artwork", {})["cropped_from_photo"] = art_info["cropped_from_photo"]
+            log(f"  {name}: the artwork is a photo of the plate on a car; cropped to the plate face")
         try:
             Ha, quad, conf, pose_from = anchor_pose(orig, art, mask, anchor, box, o)
+            err = None
         except LookupError as e:
-            r["error"] = str(e)
+            Ha, pose_from, err = None, None, e
+        if pose_from != "artwork match":
+            # The whole artwork did not line up with the clip's letters: try its lettering alone.
+            t = trim_to_lettering(art, mask)
+            if t is not None:
+                try:
+                    Ha, quad, conf, pose_from = anchor_pose(orig, t[0], t[1], anchor, box, o, lettering=True)
+                    art, mask = t[0], t[1]
+                    r.setdefault("artwork", {})["trimmed_to_lettering"] = t[2]
+                    log(f"  {name}: the whole artwork did not line up; using its lettering alone")
+                except LookupError:
+                    pass
+        if Ha is None:
+            r["error"] = str(err)
             continue
         # Measured, not applied: Seedance can draw the plate's rectangle a few px wider than the artwork while its
         # letters sit right (Kah Motor HR-V: -4/+3 px). Stretching the artwork to the rectangle moved the new letters
@@ -770,9 +894,15 @@ def restore(spec):
         if m1 < max(float(o["min_art_match"]), m0 + float(o["min_art_gain"])):
             bx0, by0, bx1, by1 = box_c
             out[span[0]:span[1] + 1, by0:by1, bx0:bx1] = before
-            r["error"] = (f"the artwork did not go on cleanly (reads {m1:.2f} like the artwork against the clip's own "
-                          f"{m0:.2f}); the clip's lettering may be too different from the artwork. Left as it was: "
-                          "use fix_lettering")
+            if m0 < float(o["no_lettering_match"]):
+                r["error"] = (f"no lettering like the artwork in the box (the clip reads {m0:.2f} like it): the clip "
+                              "shows no plate, a blank plate or an empty bracket there, or the box or artwork is off. "
+                              "restore_lettering only repairs lettering already on a plate; to put a plate where "
+                              "there is none, use patch_clip. Left as it was")
+            else:
+                r["error"] = (f"the artwork did not go on cleanly (reads {m1:.2f} like the artwork against the clip's "
+                              f"own {m0:.2f}); the clip's lettering may be too different from the artwork. Left as it "
+                              "was: use fix_lettering")
             continue
         r.update({"run": list(span), "frames_fixed": len(run), "faded": faded, "bold_px": bold,
                   "corners": {t: np.round(quad_of(H[t], quad), 2).tolist() for t in run},

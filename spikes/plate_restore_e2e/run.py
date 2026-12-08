@@ -2,7 +2,7 @@
 deployed): runs worker/plate_restore/restore.py per case and builds plate-zoom compares against earlier fixes.
 
 params.args = [<job json>, <out dir>]. Job: {"cases": [{"name", "clip", "anchor_frame", "elements": [{name, art, box,
-reads}], "compare": [{"label", "path"}], "expect": "fixed" | "refused"}]}
+reads}], "compare": [{"label", "path"}], "expect": "fixed" | "refused", "expect_error": text every refusal must contain}]}
 """
 import json
 import os
@@ -85,8 +85,11 @@ def run_case(c, out_dir):
     secs = round(time.time() - t0, 1)
     summary = {"case": c["name"], "outcome": outcome, "expected": c.get("expect"), "seconds": secs,
                "pass": outcome == c.get("expect", outcome)}
+    if c.get("expect_error"):                         # every element's refusal must say this
+        errs = [e.get("error") or "" for e in rep.get("elements", [])] or [rep.get("error") or ""]
+        summary["pass"] = summary["pass"] and all(c["expect_error"] in m for m in errs)
     for e in rep.get("elements", []):
-        summary[e["name"]] = {k: e.get(k) for k in ("run", "frames_fixed", "error", "art_match", "softness",
+        summary[e["name"]] = {k: e.get(k) for k in ("run", "frames_fixed", "error", "art_match", "softness", "artwork",
                                                     "anchor", "repaired", "repair", "alignment", "checks", "bold_px")}
     summary["warnings"] = rep.get("warnings")
     log(json.dumps(summary, indent=1))
