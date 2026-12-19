@@ -241,5 +241,21 @@ class FinishTests(unittest.TestCase):
             audio_gen.finish(self._tone(3.0), os.path.join(self.dir, "out.wav"), 10, lambda *_: None)
 
 
+
+@needs_runner
+class StrictSunoTest(unittest.TestCase):
+    def test_no_substitute_on_missing_key_or_upstream_failure(self):
+        from unittest.mock import patch
+        job = {"id": "test", "params": {"audio_gen": {
+            "engine": "suno", "require_suno": True, "tags": "[verse]", "prompt": "test"}}}
+        for key in ("", "test"):
+            with patch.object(audio_gen.suno, "api_key", return_value=key), \
+                    patch.object(audio_gen, "_suno_takes", side_effect=RuntimeError("offline")), \
+                    patch.object(audio_gen.graphs, "build") as graph:
+                with self.assertRaisesRegex(RuntimeError, "Suno required"):
+                    audio_gen.run(job, None, ".", None, None, None, 600)
+                graph.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

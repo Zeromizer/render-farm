@@ -19,6 +19,7 @@ params (jsonb):
                          gives nothing usable (no APIMART_KEY, refused, failed, every take too
                          short). Anything else, or absent = YuE2 only, as before.
     takes                Suno takes wanted (default 1; the platform asks for 4 = two requests)
+    require_suno         fail if Suno returns no usable take, including missing credentials
     fallback_takes       YuE2 takes to make when falling back (default 1, at most 3)
     title                optional title for Suno
 
@@ -246,8 +247,11 @@ def run(job, repo, work_dir, heartbeat, log, cancel_check, timeout_seconds):
     takes = max(1, min(8, int(p.get("takes") or 1)))
     fallback_takes = max(1, min(3, int(p.get("fallback_takes") or 1)))
 
-    # Fail on a missing graph before calling anyone: the fallback must be able to run.
-    graphs.build(model, style, tags, duration_s, seed, f"audio_gen/{jid}", cfg_scale=p.get("cfg_scale"))
+    strict = p.get("require_suno") is True
+    if strict and engine != "suno":
+        raise RuntimeError("Suno required but engine is not suno")
+    if not strict:
+        graphs.build(model, style, tags, duration_s, seed, f"audio_gen/{jid}", cfg_scale=p.get("cfg_scale"))
 
     made, engine_used, fallback_reason = [], "yue2", None
     if engine == "suno":
@@ -260,8 +264,10 @@ def run(job, repo, work_dir, heartbeat, log, cancel_check, timeout_seconds):
                 engine_used = "suno"
             except proc.Canceled:
                 raise
-            except Exception as exc:   # anything Suno does wrong becomes a YuE2 bed, never a failed job
+            except Exception as exc:
                 fallback_reason = str(exc)[:300]
+        if strict and not made:
+            raise RuntimeError(f"Suno required: {fallback_reason or 'no usable take'}")
         if fallback_reason:
             log(f"audio_gen: Suno unavailable ({fallback_reason}); falling back to YuE2")
 
