@@ -1,9 +1,13 @@
 """Fetch lane (worker/fetch_lane.py): several threads, so a stalled download does
 not hold the files behind it, and a stall is cut and retried. config and db are
 stubbed where they cannot import, so this also runs on a bare Python."""
+import contextlib
+import hashlib
+import http.server
 import importlib
 import os
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -13,6 +17,9 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+_stubbed = []
+
+
 def _real_or_stub(name, **attrs):
     try:
         importlib.import_module(name)
@@ -20,26 +27,36 @@ def _real_or_stub(name, **attrs):
         stub = types.ModuleType(name)
         stub.__dict__.update(attrs)
         sys.modules[name] = stub
+        _stubbed.append(name)
 
 
 _real_or_stub("config", HEARTBEAT_SECONDS=15, ASSETS_BUCKET="assets")
-_real_or_stub("db")
+_real_or_stub("db", project=lambda name: contextlib.nullcontext(), job_project=lambda job: "aimotion")
 
 import httpx  # noqa: E402
 
 import fetch_lane as fl  # noqa: E402
 
+# fetch_lane keeps the stubs it imported; the other test files must not meet them.
+for _name in _stubbed:
+    del sys.modules[_name]
+
+
+def open_bytes(path):
+    with open(path, "rb") as f:
+        return f.read()
+
 
 class Download(unittest.TestCase):
     def setUp(self):
-        p = mock.patch.object(fl.time, "sleep")
+        p = mock.patch.object(fl, "_pause")
         p.start()
         self.addCleanup(p.stop)
 
     def test_a_stalled_read_is_retried_and_logged(self):
         calls, lines = [], []
 
-        def once(url, dest, beat):
+        def once(url, dest, beat, min_rate):
             calls.append(url)
             if len(calls) < 3:
                 raise httpx.ReadTimeout("stalled")
@@ -79,6 +96,69 @@ class Download(unittest.TestCase):
             with self.assertRaises(Stop):
                 fl._fetch_once("https://x.volces.com/a", "d", lambda: None)
         self.assertEqual(seen, {"read": fl.READ_TIMEOUT_SECONDS, "connect": 20.0})
+
+
+class Crawl(unittest.TestCase):
+    """A real local server, so the speed is measured on real sockets."""
+
+    def _serve(self, slow_connections):
+        body = os.urandom(400_000)
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(1)
+                slow = len(seen) <= slow_connections
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                step = 20_000 if slow else len(body)
+                try:
+                    for i in range(0, len(body), step):
+                        self.wfile.write(body[i:i + step])
+                        self.wfile.flush()
+                        if slow:
+                            time.sleep(0.1)  # about 200 KB/s
+                except OSError:
+                    pass  # the lane hung up
+
+            def log_message(self, *a):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}/clip.mp4", body, seen
+
+    def _download(self, url, lines):
+        fd, dest = tempfile.mkstemp()
+        os.close(fd)
+        self.addCleanup(os.remove, dest)
+        with mock.patch.object(fl, "check_url"), mock.patch.object(fl, "MIN_BYTES_PER_SECOND", 1_000_000), \
+                mock.patch.object(fl, "SLOW_WINDOW_SECONDS", 0.3), mock.patch.object(fl, "_pause"):
+            return fl._download(url, dest, lambda: None, lines.append), open_bytes(dest)
+
+    def test_a_crawl_is_cut_and_the_next_connection_brings_the_whole_file(self):
+        url, body, seen = self._serve(slow_connections=1)
+        lines = []
+        (sha, size), got = self._download(url, lines)
+        self.assertEqual((sha, size, got), (hashlib.sha256(body).hexdigest(), len(body), body))
+        self.assertEqual(len(seen), 2)
+        self.assertIn("crawling at", lines[0])
+
+    def test_the_last_try_is_left_to_finish_however_slow(self):
+        url, body, seen = self._serve(slow_connections=99)
+        lines = []
+        (sha, size), got = self._download(url, lines)
+        self.assertEqual((sha, size, got), (hashlib.sha256(body).hexdigest(), len(body), body))
+        self.assertEqual(len(seen), fl.ATTEMPTS)
+
+    def test_a_healthy_copy_is_never_cut(self):
+        url, body, seen = self._serve(slow_connections=0)
+        lines = []
+        (_, size), _ = self._download(url, lines)
+        self.assertEqual((size, len(seen), lines), (len(body), 1, []))
 
 
 class Threads(unittest.TestCase):
